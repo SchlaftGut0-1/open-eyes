@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,8 +47,9 @@ test("a closed space is forgotten while its watcher deletes its own files", asyn
     const dir = spaceDir("gone");
     mkdirSync(dir, { recursive: true });
     for (let i = 0; i < 3000; i++) writeFileSync(join(dir, `f${i}`), "");
-    const watcher = spawn("sh", ["-c", `for i in $(seq 2999 -1 0); do rm -f "${dir}/f$i"; done`]);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const deleteAll = `console.log("started"); for (let i = 2999; i >= 0; i--) fs.rmSync(${JSON.stringify(dir)} + "/f" + i, { force: true })`;
+    const watcher = spawn(process.execPath, ["-e", deleteAll]);
+    await once(watcher.stdout, "data");
     forgetSpace("gone");
     await new Promise((resolve) => watcher.on("exit", resolve));
     assert.ok(!spaces().includes("gone"), `round ${round}`);

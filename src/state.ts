@@ -51,18 +51,17 @@ export function spaces(): string[] {
 }
 
 /**
- * Where a background process named `name` listens. Runtime dirs are private and short
- * (socket paths are limited to ~100 characters); the hash keeps separate state dirs, like
- * test runs, apart.
+ * Where the background process of `key` (a path under the state dir) listens. Socket paths
+ * are limited to 103 characters on macOS, so the key is hashed to a fixed length.
  */
-export function socketPathFor(name: string): string {
-  const id = createHash("sha256").update(stateDir).digest("hex").slice(0, 12);
-  if (process.platform === "win32") return `\\\\.\\pipe\\${name}-${id}`;
-  return join(process.env.XDG_RUNTIME_DIR ?? stateDir, `${name}-${id}.sock`);
+export function socketPathFor(key: string): string {
+  const id = createHash("sha256").update(key).digest("hex").slice(0, 12);
+  if (process.platform === "win32") return `\\\\.\\pipe\\open-eyes-${id}`;
+  return join(process.env.XDG_RUNTIME_DIR ?? stateDir, `open-eyes-${id}.sock`);
 }
 
 /** Where the daemon listens. */
-export const socketPath = socketPathFor("open-eyes");
+export const socketPath = socketPathFor(stateDir);
 
 export const isAlive = (pid: number): boolean => {
   try {

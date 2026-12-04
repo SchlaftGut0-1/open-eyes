@@ -16,6 +16,7 @@ jobs:
   build:
     name: build (node ${{ matrix.node }}${{ matrix.system }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       # Let every job report, so one failure does not hide the others.
       fail-fast: false

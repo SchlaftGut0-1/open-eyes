@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CDP } from "./cdp.ts";
-import { isAlive, socketPathFor, space, spaceDir } from "./state.ts";
+import { isAlive, socketPathFor, spaceDir } from "./state.ts";
 
 /**
  * A dialog (alert, confirm, prompt) stops the page until it is answered, and Chromium lets
@@ -19,7 +19,7 @@ const dialogFile = () => join(spaceDir(), "dialog.json");
 const watcherFile = () => join(spaceDir(), "dialog-watcher.json");
 const WATCHER_READY_MS = 2000;
 
-const dialogSocketPath = () => socketPathFor(space() === "default" ? "open-eyes-dialogs" : `open-eyes-dialogs-${space()}`);
+const dialogSocketPath = () => socketPathFor(join(spaceDir(), "dialogs"));
 
 function readJson<T>(file: string): T | undefined {
   try {
@@ -98,7 +98,7 @@ export function answerDialog(accept: boolean, text?: string): Promise<Dialog> {
     socket.on("error", () => reject(new Error("the dialog watcher is not answering; ask the user to answer the dialog")));
     // Accepting a prompt without text keeps what the page suggested, as pressing OK does.
     const promptText = dialog.type === "prompt" && accept ? (text ?? dialog.defaultPrompt ?? "") : undefined;
-    socket.end(`${JSON.stringify({ accept, text: promptText })}\n`);
+    socket.write(`${JSON.stringify({ accept, text: promptText })}\n`);
   });
 }
 
@@ -108,12 +108,13 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
   const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
   let current: Dialog | undefined;
 
-  // Half-open: the client ends its request, then reads the reply.
-  const server = createServer({ allowHalfOpen: true }, (socket) => {
+  const server = createServer((socket) => {
     socket.setEncoding("utf8");
     let request = "";
-    socket.on("data", (chunk: string) => (request += chunk));
-    socket.on("end", async () => {
+    // A newline ends the request: Windows pipes cannot close only one direction.
+    socket.on("data", async (chunk: string) => {
+      request += chunk;
+      if (!request.endsWith("\n")) return;
       let error: string | undefined;
       try {
         const { accept, text } = JSON.parse(request) as { accept: boolean; text?: string };

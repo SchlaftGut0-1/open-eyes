@@ -17,7 +17,7 @@ const execFileAsync = promisify(execFile);
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 const fixture = (name: string) => pathToFileURL(join(import.meta.dirname, "fixtures", name)).href;
 
-const root = mkdtempSync(join(tmpdir(), "open-eyes-e2e-"));
+const root = mkdtempSync(join(tmpdir(), "oe-"));
 const port = 9400 + Math.floor(Math.random() * 500);
 const env = {
   ...process.env,
@@ -616,7 +616,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     await cli("eval", "positions.clear(), 1");
     const intoView = await cli("scroll", refOf(await cli("snapshot", "--find", "Bottom button"), "button Bottom button"));
     assert.match(intoView, /button Bottom button @\d+/);
-    assert.ok(Number(await cli("eval", "positions.size")) >= 2, "scrolling to the element was smooth");
+    // With animations off in the system, as on GitHub's Windows runners, Chrome jumps there.
+    const still = (await cli("eval", "matchMedia('(prefers-reduced-motion: reduce)').matches")) === "true";
+    assert.ok(Number(await cli("eval", "positions.size")) >= (still ? 1 : 2), "scrolling to the element was smooth");
   });
 
   test("snapshot finds what is on screen on a scaled screen", async () => {

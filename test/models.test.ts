@@ -114,7 +114,7 @@ describe("pickDevice", () => {
   });
 });
 
-test("a signal that ends the process stops the model server too", async () => {
+test("a signal that ends the process stops the model server too", { skip: process.platform === "win32" && "Windows has no SIGTERM to catch" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "open-eyes-server-"));
   let pid = 0;
   try {
