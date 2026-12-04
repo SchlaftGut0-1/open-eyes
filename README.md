@@ -8,14 +8,16 @@ Give your AI agents eyes. `open-eyes` lets Claude Code, Codex, Cursor, opencode,
 agent with a terminal see and drive a **real, visible browser**, and lets **you watch
 what it is doing** as it happens.
 
+<img src="site/demo.gif" width="1000" alt="An agent searches a book shop and adds a book to the cart. The user takes control, writes a gift note and hands control back. The agent asks before placing the order, and the user presses Allow.">
+
 **Site:** https://schlaftgut0-1.github.io/open-eyes/ · [Benchmarks](https://schlaftgut0-1.github.io/open-eyes/benchmarks.html)
 
 - **Your browser, no fork.** Works with stock Chromium, Chrome, Brave, or Edge over the
   Chrome DevTools Protocol. Use a dedicated profile (`launch`) or your everyday browser
   with all your logins (`connect`).
 - **You can see the agent.** It works in its own window with a live overlay: a cursor
-  that moves to each target, a highlight on the element it is about to touch, and a
-  banner describing the step.
+  that moves to each target, a colored frame that shows who is in control, and a banner
+  describing the step.
 - **Take control any time.** Press **Take control** in the agent's window to pause it,
   do what you need, and hand it back. In open-eyes Browser the buttons are in the
   **Agent** side panel, which also lists the agent's steps. Agents can also ask for help with
