@@ -42,6 +42,20 @@ test("spaces keep their own windows and never undo each other's shared changes",
   assert.equal(inSpace("a", () => loadState()).targetId, TARGET(2));
 });
 
+test("a command reads the whole state while another one writes it", async () => {
+  saveState({ ...loadState(), targetId: TARGET(4) });
+  const url = new URL("../src/state.ts", import.meta.url).href;
+  const script = `const { loadState, saveState } = await import(${JSON.stringify(url)}); console.log("started"); for (let i = 0; i < 1000; i++) saveState({ ...loadState(), nextRef: i + 1 });`;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const exit = once(writer, "exit");
+  await once(writer.stdout, "data");
+  while (writer.exitCode === null) {
+    for (let i = 0; i < 50; i++) assert.equal(loadState().targetId, TARGET(4));
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(await exit, [0, null]);
+});
+
 test("a closed space is forgotten while its watcher deletes its own files", async () => {
   for (let round = 0; round < 5; round++) {
     const dir = spaceDir("gone");

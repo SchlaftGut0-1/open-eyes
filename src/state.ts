@@ -28,7 +28,8 @@ export function forgetSpace(name: string): void {
   const dir = spaceDir(name);
   for (let i = 0; i < 10; i++) {
     try {
-      for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true, maxRetries: 5 }); // Windows refuses a file another process is deleting.
+      // Windows refuses a file another process is deleting, so retry.
+      for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true, maxRetries: 5 });
       rmdirSync(dir);
       return;
     } catch (error) {
@@ -50,10 +51,7 @@ export function spaces(): string[] {
   return ["default", ...names.sort()];
 }
 
-/**
- * Where the background process of `key` (a path under the state dir) listens. Socket paths
- * are limited to 103 characters on macOS, so the key is hashed to a fixed length.
- */
+/** Where the background process of `key` listens. macOS limits socket paths to 103 characters. */
 export function socketPathFor(key: string): string {
   const id = createHash("sha256").update(key).digest("hex").slice(0, 12);
   if (process.platform === "win32") return `\\\\.\\pipe\\open-eyes-${id}`;

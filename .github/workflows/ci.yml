@@ -18,7 +18,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
-      # Let every job report, so one failure does not hide the others.
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
