@@ -278,8 +278,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.match(await cli("disconnect"), /disconnected/);
     }
     assert.throws(() => process.kill(daemonPid, 0), "the daemon should have exited");
-    const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { url: string }[];
-    assert.ok(!pages.some((p) => /fixtures\/(form|links|search)\.html$/.test(p.url)), "disconnect closes every space's window");
+    await until(async () => {
+      const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { url: string }[];
+      return !pages.some((p) => /fixtures\/(form|links|search)\.html$/.test(p.url));
+    }, "disconnect to close every space's window");
     assert.doesNotMatch(await cli("spaces"), /^a:/m);
     assert.match(await cli("status"), new RegExp(`on port ${port}`));
   });
