@@ -82,8 +82,8 @@ jobs:
 
           ## Install
 
-          \`npm install -g open-eyes@$version\`, or download \`$FILE\` below. Requires Node.js 22+
-          and a Chromium-based browser. Verify where it was built with
+          Download \`$FILE\` below, then \`npm install -g ./$FILE\`. Requires Node.js 22+ and a
+          Chromium-based browser. Verify where it was built with
           \`gh attestation verify $FILE --repo $GITHUB_REPOSITORY\`, or offline with the attached
           bundle: \`gh attestation verify $FILE --bundle $FILE.sigstore.json --repo $GITHUB_REPOSITORY\`.
           EOF
@@ -96,7 +96,9 @@ jobs:
   npm:
     needs: release
     runs-on: ubuntu-latest
+    environment: npm
     permissions:
+      attestations: read
       contents: read
       id-token: write # trusted publishing and provenance
     steps:
@@ -108,5 +110,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "*.tgz"
+          gh attestation verify ./*.tgz --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF"
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; else tag=latest; fi
           npm publish ./*.tgz --provenance --access public --tag "$tag"

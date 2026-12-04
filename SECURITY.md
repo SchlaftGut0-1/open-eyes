@@ -17,8 +17,15 @@ open-eyes is pre-1.0. Only the latest release on `main` receives security fixes.
 
 ## Verifying a release
 
-Packages published from GitHub Actions carry signed provenance. After installing
-open-eyes in a project, check it with `npm audit signatures`.
+Releases are built by this repository's Release workflow and carry signed provenance.
+Check the copy on npm with:
+
+```bash
+gh attestation verify "$(npm pack open-eyes --silent)" -R SchlaftGut0-1/open-eyes
+```
+
+In a project that depends on open-eyes, `npm audit signatures` also checks npm's
+signatures.
 
 ## Scope notes
 
