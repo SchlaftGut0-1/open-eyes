@@ -15,12 +15,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.base.ref == 'develop'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - run: until gh pr merge "$PR" --squash --match-head-commit "$COMMIT"; do sleep 20; done
+      - run: gh pr merge "$PR" --squash --match-head-commit "$COMMIT"
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.html_url }}
