@@ -6,7 +6,7 @@ export type Owner = "agent" | "user" | null;
 
 export type OverlayCommand =
   | ({ type: "action"; busy?: boolean } & OverlayAction)
-  | { type: "idle" } // Re-enable the overlay buttons after a synthetic mouse event.
+  | { type: "idle" } // The action ended: drop its question and re-enable the overlay buttons.
   | { type: "show" }
   | { type: "hide" }
   | { type: "handoff"; message?: string } // Give control to the user.
@@ -212,6 +212,7 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       state.usage = cmd.text;
       break;
     case "idle":
+      state.confirm = null;
       get("take").style.pointerEvents = "auto";
       break;
     case "action": {

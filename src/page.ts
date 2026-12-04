@@ -632,7 +632,8 @@ export class Page {
       const a = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
       const b = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
-      await this.#confirm(`drag ${source.label} to ${target.label}`, isRiskyClick(source.label) || isRiskyClick(target.label));
+      const submits = (await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+      await this.#confirm(`drag ${source.label} to ${target.label}`, submits || isRiskyClick(source.label) || isRiskyClick(target.label));
       const network = await this.#trackNetwork();
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -1201,11 +1202,12 @@ export class Page {
   /** Runs `functionDeclaration` with the element as `this` and returns its value. */
   async #callOn(backendNodeId: number, frame: string | undefined, functionDeclaration: string): Promise<unknown> {
     const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
-    const { result } = await this.#sendIn<{ result: { value?: unknown } }>(frame, "Runtime.callFunctionOn", {
+    const { result, exceptionDetails } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration,
       returnByValue: true,
     });
+    if (exceptionDetails) throw new Error(`could not check the element: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
     return result.value;
   }
 
@@ -1274,18 +1276,24 @@ export class Page {
     if (mode === "never" || (mode === "risky" && !risky)) return;
     const id = randomUUID();
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+    const asked = await this.#loaderId();
+    let reason = `the user did not allow "${action}" within ${CONFIRM_TIMEOUT_MS / 1000}s`;
     while (Date.now() < deadline) {
-      // Asked again every round, so the question comes back if the page reloads.
+      if ((await this.#loaderId()) !== asked) throw new Error(`the page changed before the user answered "${action}"; run "open-eyes snapshot" again`);
       await this.#overlay({ type: "confirm", id, message: action });
       const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
       if (decision === "allow") {
         this.#allowed.push(action);
         return;
       }
-      if (decision === "deny") throw new PolicyError("denied", `the user denied: ${action}`);
+      if (decision === "deny") {
+        reason = `the user denied: ${action}`;
+        break;
+      }
       await sleep(300);
     }
-    throw new PolicyError("denied", `the user did not allow "${action}" within ${CONFIRM_TIMEOUT_MS / 1000}s`);
+    await this.#overlay({ type: "idle" });
+    throw new PolicyError("denied", reason);
   }
 
   /** Updates the overlay and returns who is in control; never fails over drawing. */

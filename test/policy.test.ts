@@ -40,17 +40,19 @@ test("an allow list refuses everything else, except about:blank", () => {
 
 test("a blocked site stays blocked however its address is written", () => {
   const p = policy({ block: ["bank.com"] });
-  for (const url of ["https://bank.com./", "view-source:https://bank.com/", "blob:https://bank.com/1", "view-source:chrome://settings"]) {
+  for (const url of ["https://bank.com./", "view-source:https://bank.com/", "blob:https://bank.com/1", "view-source:view-\tsource:https://bank.com/", "view-source:chrome://settings"]) {
     assert.ok(blockedReason(p, url), url);
   }
+  assert.ok(blockedReason(policy({ allow: ["github.com"] }), "view-source:https://github.com/"), "an allow list still covers only plain pages");
 });
 
 test("a policy with a bad entry is refused, not read as allowing everything", () => {
   assert.deepEqual(parsePolicy({ allow: ["A.com"] }), { allow: ["a.com"], block: [], confirm: "risky" });
   assert.throws(() => parsePolicy({ allow: ["bad site"] }), /not a site name/);
-  assert.throws(() => parsePolicy({ block: "x" }), /"block" is not a list/);
+  assert.throws(() => parsePolicy({ block: "x" }), /"block" is not a list of sites/);
   assert.throws(() => parsePolicy({ confirm: "allways" }), /"confirm" is not one of/);
-  assert.throws(() => parsePolicy(null), /not a JSON object/);
+  for (const raw of [null, [], "x"]) assert.throws(() => parsePolicy(raw), /not a JSON object/);
+  for (const raw of [{ block: null }, { allow: [true] }]) assert.throws(() => parsePolicy(raw), /not a list of sites/);
 });
 
 test("risky clicks are buttons and links that spend, send, delete or publish", () => {

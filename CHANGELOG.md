@@ -16,6 +16,8 @@ All notable changes to open-eyes are documented here. The format follows
   it was ignored, which allowed every site.
 - The usage log no longer keeps passwords or queries that are part of an address.
 - With `policy confirm always`, `eval` and `drag` ask too.
+- Your answer counts only for the page it was asked on: if the page changes first, the action
+  stops.
 
 ### Added
 

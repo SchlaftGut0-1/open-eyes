@@ -45,14 +45,14 @@ export function normalizeSite(input: string): string {
 }
 
 export function parsePolicy(raw: unknown): Policy {
-  if (!raw || typeof raw !== "object") throw new Error("it is not a JSON object");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("it is not a JSON object");
   const saved = raw as Record<string, unknown>;
   const sites = (name: "allow" | "block"): string[] => {
-    const value = saved[name] ?? [];
-    if (!Array.isArray(value)) throw new Error(`"${name}" is not a list`);
-    return value.map((site) => normalizeSite(String(site)));
+    const value = saved[name] === undefined ? [] : saved[name];
+    if (!Array.isArray(value) || value.some((site) => typeof site !== "string")) throw new Error(`"${name}" is not a list of sites`);
+    return value.map(normalizeSite);
   };
-  const confirm = (saved.confirm ?? "risky") as ConfirmMode;
+  const confirm = (saved.confirm === undefined ? "risky" : saved.confirm) as ConfirmMode;
   if (!CONFIRM_MODES.includes(confirm)) throw new Error(`"confirm" is not one of ${CONFIRM_MODES.join(", ")}`);
   return {
     allow: sites("allow"),
@@ -88,10 +88,11 @@ const covers = (site: string, host: string) => host === site || host.endsWith(`.
 
 /** Why the policy does not let the agent use `url`, or undefined when it does. */
 export function blockedReason(policy: Policy, url: string): string | undefined {
-  const inner = /^(?:view-source|blob|filesystem):(.+)/i.exec(url)?.[1];
-  if (inner) return blockedReason(policy, inner);
   const parsed = URL.parse(url);
   if (!parsed) return `"${url}" is not a valid URL`;
+  const inner = /^(?:view-source|blob|filesystem):(.+)/.exec(parsed.href)?.[1];
+  const innerReason = inner && blockedReason(policy, inner);
+  if (innerReason) return innerReason;
   if (parsed.href === "about:blank") return undefined;
   if (INTERNAL.has(parsed.protocol)) return `${parsed.protocol} pages are the browser's own (settings, saved passwords, extensions); open-eyes never opens them`;
   const host = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname.replace(/\.$/, "") : undefined;

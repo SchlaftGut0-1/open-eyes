@@ -937,6 +937,31 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       const submitting = cliErrorWith(ask, "press", "Space");
       await human.click("deny");
       assert.match(await submitting, /the user denied: press Space, which submits a form/);
+
+      // A field named like a form method must not switch the check off.
+      await cli("eval", `document.body.innerHTML = '<form><input id=f><input type=hidden name=querySelector><button>Continue</button></form>', f.focus()`);
+      assert.match(await cliErrorWith(ask, "press", "Enter"), /could not check the element/);
+      await cli("eval", `document.body.innerHTML = '<form><input><button type=submit>Continue</button></form>', 1`);
+      const submit = refOf(await cli("snapshot"), "button Continue");
+      const dragging = cliErrorWith(ask, "drag", submit, submit);
+      await human.click("deny");
+      assert.match(await dragging, /the user denied: drag button "Continue"/);
+      await human.click("take");
+      assert.match(await cli("status"), /in control: the user/);
+      await human.click("back");
+    } finally {
+      human.close();
+    }
+  });
+
+  test("an answer counts only for the page it was asked on", async () => {
+    await cli("open", fixture("links.html"));
+    const human = await humanAt();
+    try {
+      const buying = cliErrorWith({ OPEN_EYES_CONFIRM: "risky" }, "click", refOf(await cli("snapshot"), "button Buy"));
+      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+      await human.navigate(fixture("second.html"));
+      assert.match(await buying, /the page changed before the user answered/);
     } finally {
       human.close();
     }
