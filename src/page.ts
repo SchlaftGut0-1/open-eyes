@@ -232,7 +232,7 @@ const FIND_FILE_INPUT = `function () {
 const CONFIRM_TIMEOUT_MS = 120_000;
 
 /** How long a page may take to answer before open-eyes says it is blocked. */
-const BLOCKED_MS = 2000;
+const BLOCKED_MS = 5000;
 
 const BLOCKED_BY_DIALOG =
   "the page is not responding: it is running a script that never ends, or showing a dialog " +
