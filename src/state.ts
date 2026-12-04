@@ -28,7 +28,7 @@ export function forgetSpace(name: string): void {
   const dir = spaceDir(name);
   for (let i = 0; i < 10; i++) {
     try {
-      for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true });
+      for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true, maxRetries: 5 }); // Windows refuses a file another process is deleting.
       rmdirSync(dir);
       return;
     } catch (error) {

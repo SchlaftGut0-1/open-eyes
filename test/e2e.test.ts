@@ -956,7 +956,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
   test("press sends key combinations", async () => {
     await cli("open", fixture("form.html"));
     await cli("fill", refOf(await cli("snapshot"), "textbox Name"), "Ana María");
-    await cli("press", "Control+a"); // Selects the field's text, typing no "a".
+    await cli("press", process.platform === "darwin" ? "Meta+a" : "Control+a"); // Selects the field's text, typing no "a".
     await cli("press", "Backspace");
     assert.equal(await cli("eval", "document.getElementById('name').value"), "");
     await cli("press", "Tab");
