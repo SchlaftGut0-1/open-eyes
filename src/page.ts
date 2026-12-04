@@ -161,10 +161,10 @@ const RISKY_FORM = `(form) => {
 }`;
 
 // Whether Enter in the focused field submits a form worth asking about.
-const SUBMITS_RISKY_FORM = `(() => {
-  const form = document.activeElement?.closest?.("form");
+const ENTER_SUBMITS_RISKY_FORM = `function () {
+  const form = this.closest?.("form");
   return !!form && (${RISKY_FORM})(form);
-})()`;
+}`;
 
 // Whether clicking this element submits a form worth asking about: a submit button (a
 // <button> without a type is one) or a submit/image input, of a form.
@@ -555,8 +555,9 @@ export class Page {
     return this.#audited("press", key, async (entry) => {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
-      const submits = base === "Enter" && (await this.#evaluate(SUBMITS_RISKY_FORM));
-      await this.#confirm("press Enter, which submits a form", submits === true);
+      const presses = ["Enter", "Space", " "].includes(base);
+      const risk = presses ? await this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "";
+      await this.#confirm(`press ${key}${risk}`, risk !== "");
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
       await dispatch();
@@ -631,6 +632,7 @@ export class Page {
       const a = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
       const b = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
+      await this.#confirm(`drag ${source.label} to ${target.label}`, isRiskyClick(source.label) || isRiskyClick(target.label));
       const network = await this.#trackNetwork();
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -854,6 +856,7 @@ export class Page {
     // Never the code: it may set a field to a secret, as fill's text may be one.
     return this.#audited("eval", `(${expression.length} characters)`, async () => {
       await this.#guard();
+      await this.#confirm("run JavaScript in the page", false);
       return this.#evaluate(expression);
     });
   }
@@ -1250,6 +1253,19 @@ export class Page {
     await this.#send("Page.navigate", { url: "about:blank" });
     this.#state.refs = {};
     throw new PolicyError("blocked", `the page went to ${url}, but ${reason}; open-eyes left it`);
+  }
+
+  async #riskOfPressing(submitsRiskyForm: string): Promise<string> {
+    const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
+    for (const tree of [{ nodes, frame: undefined }, ...(await this.#frameContents()).values()]) {
+      for (const node of tree.nodes) {
+        if (!node.backendDOMNodeId || !node.properties?.some(({ name, value }) => name === "focused" && value.value)) continue;
+        const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
+        if (isRiskyClick(label)) return ` on ${label}`;
+        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return ", which submits a form";
+      }
+    }
+    return "";
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */

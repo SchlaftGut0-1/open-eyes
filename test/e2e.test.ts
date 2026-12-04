@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { once } from "node:events";
@@ -912,6 +912,43 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     }
   });
 
+  test("pressing a risky button with the keyboard, or dragging it, asks like a click", async () => {
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    await cli("open", fixture("links.html"));
+    const buy = refOf(await cli("snapshot"), "button Buy");
+    const human = await humanAt();
+    try {
+      for (const [command, denied] of [
+        [["press", "Space"], /the user denied: press Space on button "Buy"/],
+        [["press", "Enter"], /the user denied: press Enter on button "Buy"/],
+        [["drag", buy, buy], /the user denied: drag button "Buy"/],
+      ] as const) {
+        await cli("eval", "document.querySelector('button').focus()");
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, denied);
+      }
+      assert.equal(await cli("eval", "document.title"), "Links");
+
+      const form = "<form><input type=password><button>Log in</button></form>";
+      await cli("eval", `document.body.innerHTML = '<iframe srcdoc="${form}"></iframe>', 1`);
+      await sleep(300);
+      await cli("eval", "document.querySelector('iframe').contentDocument.querySelector('button').focus()");
+      const submitting = cliErrorWith(ask, "press", "Space");
+      await human.click("deny");
+      assert.match(await submitting, /the user denied: press Space, which submits a form/);
+    } finally {
+      human.close();
+    }
+  });
+
+  test("a damaged policy file allows nothing", async () => {
+    const config = { XDG_CONFIG_HOME: join(root, "damaged") };
+    mkdirSync(join(root, "damaged", "open-eyes"), { recursive: true });
+    writeFileSync(join(root, "damaged", "open-eyes", "policy.json"), '{"allow":["example.com"],}');
+    assert.match(await cliErrorWith(config, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
+  });
+
   test("clicking a form's submit button asks as Enter does", async () => {
     const ask = { OPEN_EYES_CONFIRM: "risky" };
     for (const button of ["button Go", "button Look up"]) {
@@ -1028,6 +1065,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.equal(await cli("open", `http://admin:s3cret-pw@${host}/admin`), `http://${host}/admin`);
       assert.match(await cli("snapshot"), /heading Inside/);
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
+      assert.doesNotMatch(await cli("usage"), /s3cret-pw/);
       await cli("trace", "start", "Log in to the intranet");
       await cli("open", `http://admin:s3cret-pw@${host}/admin`);
       const id = (await cli("trace", "stop", "done")).match(/stopped trace ([\w-]+)/)![1];

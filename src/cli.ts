@@ -177,10 +177,6 @@ const CONNECT_HELP = `no browser with remote debugging enabled was found.
 In Chrome 144+ (or Chromium, Brave, Edge), type chrome://inspect/#remote-debugging in the
 address bar, turn on remote debugging there, and run "open-eyes connect" again.`;
 
-/**
- * Runs a page command and records what it printed, which is what the agent reads and pays
- * for in tokens. `label` names the command in `open-eyes usage`; it never holds typed text.
- */
 /** Answers the open dialog; counted and traced like the page commands. */
 async function withDialog(label: string, answer: () => Promise<string>): Promise<void> {
   const started = Date.now();
@@ -434,7 +430,7 @@ async function main(argv: string[]): Promise<void> {
     case "upload": {
       const [target, label] = takeTarget(args, "upload <@N> <file...>");
       if (!args.length) throw new Error("usage: open-eyes upload <@N> <file...>");
-      return withPage(`upload ${label} ${args.map((f) => f.split("/").pop()).join(" ")}`, (page) => page.upload(target, args));
+      return withPage(`upload ${label} ${args.map((file) => basename(file)).join(" ")}`, (page) => page.upload(target, args));
     }
     case "drag": {
       if (args.length !== 2 || !args.every((arg) => /^@\d+$/.test(arg))) throw new Error("usage: open-eyes drag <@N> <@M>");

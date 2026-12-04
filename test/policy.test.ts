@@ -38,12 +38,19 @@ test("an allow list refuses everything else, except about:blank", () => {
   assert.equal(blockedReason(p, "about:blank"), undefined);
 });
 
-test("parsePolicy keeps only valid entries", () => {
-  assert.deepEqual(parsePolicy({ allow: ["A.com", 3, "bad site"], block: "x", confirm: "sometimes" }), {
-    allow: ["a.com"],
-    block: [],
-    confirm: "risky",
-  });
+test("a blocked site stays blocked however its address is written", () => {
+  const p = policy({ block: ["bank.com"] });
+  for (const url of ["https://bank.com./", "view-source:https://bank.com/", "blob:https://bank.com/1", "view-source:chrome://settings"]) {
+    assert.ok(blockedReason(p, url), url);
+  }
+});
+
+test("a policy with a bad entry is refused, not read as allowing everything", () => {
+  assert.deepEqual(parsePolicy({ allow: ["A.com"] }), { allow: ["a.com"], block: [], confirm: "risky" });
+  assert.throws(() => parsePolicy({ allow: ["bad site"] }), /not a site name/);
+  assert.throws(() => parsePolicy({ block: "x" }), /"block" is not a list/);
+  assert.throws(() => parsePolicy({ confirm: "allways" }), /"confirm" is not one of/);
+  assert.throws(() => parsePolicy(null), /not a JSON object/);
 });
 
 test("risky clicks are buttons and links that spend, send, delete or publish", () => {
