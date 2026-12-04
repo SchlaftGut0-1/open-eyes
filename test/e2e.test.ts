@@ -115,7 +115,7 @@ async function humanAt(): Promise<{
   };
 }
 
-describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no Chromium-based browser" }, () => {
+describe("open-eyes against a real browser", { skip: findBrowser() || process.env.CI ? false : "no Chromium-based browser" }, () => {
   before(() => cli("launch", "--headless"));
 
   after(async () => {

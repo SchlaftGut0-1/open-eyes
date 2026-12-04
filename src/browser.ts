@@ -22,6 +22,13 @@ const MAC_BROWSERS = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
   "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
+const WINDOWS_BROWSERS = [
+  "Google\\Chrome\\Application\\chrome.exe",
+  "Chromium\\Application\\chrome.exe",
+  "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+  "Microsoft\\Edge\\Application\\msedge.exe",
 ];
 
 /** open-eyes Browser's profile, where the Chromium build in packages/browser keeps it. */
@@ -152,7 +159,10 @@ export function findBrowser(): string | undefined {
       if (existsSync(candidate)) return candidate;
     }
   }
-  return MAC_BROWSERS.find((path) => existsSync(path));
+  const { ProgramFiles, "ProgramFiles(x86)": ProgramFilesX86, LOCALAPPDATA } = process.env;
+  const roots = [ProgramFiles, ProgramFilesX86, LOCALAPPDATA].filter((root) => root !== undefined);
+  const installed = WINDOWS_BROWSERS.flatMap((path) => roots.map((root) => join(root, path)));
+  return [...MAC_BROWSERS, ...installed].find((path) => existsSync(path));
 }
 
 export async function browserVersion(port: number): Promise<BrowserVersion | undefined> {
