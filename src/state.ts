@@ -169,7 +169,15 @@ export function loadState(name = space()): State {
 function write(file: string, data: object): void {
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 });
-  renameSync(temporary, file);
+  for (let tries = 1; ; tries++) {
+    try {
+      return renameSync(temporary, file);
+    } catch (error) {
+      // Windows refuses to replace a file while another command reads it.
+      if ((error as NodeJS.ErrnoException).code !== "EPERM" || tries === 50) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
 }
 
 /**
