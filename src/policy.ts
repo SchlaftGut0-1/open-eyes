@@ -113,7 +113,7 @@ const RISKY_WORDS =
  */
 export function isRiskyClick(label: string): boolean {
   const [role, ...name] = label.split(" ");
-  return ["button", "menuitem", "link"].includes(role) && hasRiskyWords(name.join(" "));
+  return ["button", "menuitem", "link", "image"].includes(role) && hasRiskyWords(name.join(" "));
 }
 
 /** Whether `text` speaks of spending, sending, deleting or publishing. */

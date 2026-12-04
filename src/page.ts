@@ -169,10 +169,11 @@ const ENTER_SUBMITS_RISKY_FORM = `function () {
 // Whether clicking this element submits a form worth asking about: a submit button (a
 // <button> without a type is one) or a submit/image input, of a form.
 const CLICK_SUBMITS_RISKY_FORM = `function () {
+  const button = this.closest?.("button, input");
   const submits =
-    (this instanceof HTMLButtonElement && this.type === "submit") ||
-    (this instanceof HTMLInputElement && (this.type === "submit" || this.type === "image"));
-  return submits && !!this.form && (${RISKY_FORM})(this.form);
+    (button instanceof HTMLButtonElement && button.type === "submit") ||
+    (button instanceof HTMLInputElement && (button.type === "submit" || button.type === "image"));
+  return submits && !!button.form && (${RISKY_FORM})(button.form);
 }`;
 
 // Whether the element is a disabled control: disabled itself or by its fieldset (:disabled),
@@ -556,8 +557,10 @@ export class Page {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
       const presses = ["Enter", "Space", " "].includes(base);
-      const risk = presses ? await this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "";
+      const findRisk = async () => (presses ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "");
+      const risk = await findRisk();
       await this.#confirm(`press ${key}${risk}`, risk !== "");
+      if ((await findRisk()) !== risk) throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
       await dispatch();
@@ -631,8 +634,8 @@ export class Page {
       const start = await this.#locate(source.backendNodeId, source.ref, source.frame, { scroll: false });
       const a = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
       const b = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
-      await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
       const submits = (await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+      await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
       await this.#confirm(`drag ${source.label} to ${target.label}`, submits || isRiskyClick(source.label) || isRiskyClick(target.label));
       const network = await this.#trackNetwork();
       let dragged: unknown;

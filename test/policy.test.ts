@@ -56,7 +56,7 @@ test("a policy with a bad entry is refused, not read as allowing everything", ()
 });
 
 test("risky clicks are buttons and links that spend, send, delete or publish", () => {
-  for (const label of ['button "Buy now"', 'button "Send"', 'menuitem "Delete repository"', 'button "Pagar"', 'button "Place order"', 'link "Delete"', 'link "Comprar ahora"']) {
+  for (const label of ['button "Buy now"', 'button "Send"', 'menuitem "Delete repository"', 'button "Pagar"', 'button "Place order"', 'link "Delete"', 'link "Comprar ahora"', 'image "Delete"']) {
     assert.ok(isRiskyClick(label), label);
   }
   for (const label of ['button "Search"', 'link "About"', 'button "Posts"', 'checkbox "Accept terms"', 'button "Next"']) {

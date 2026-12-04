@@ -946,6 +946,16 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       const dragging = cliErrorWith(ask, "drag", submit, submit);
       await human.click("deny");
       assert.match(await dragging, /the user denied: drag button "Continue"/);
+      await cli("eval", `document.body.innerHTML = '<form><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
+      const clicking = cliErrorWith(ask, "click", refOf(await cli("snapshot", "--full"), "image Next"));
+      await human.click("deny");
+      assert.match(await clicking, /the user denied: click image "Next", which submits a form/);
+      await cli("eval", `document.body.innerHTML = '<button>Buy</button><button id=other>Delete</button>', document.querySelector("button").focus()`);
+      const moved = cliErrorWith(ask, "press", "Space");
+      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+      await human.evaluate("other.focus()");
+      await human.click("allow");
+      assert.match(await moved, /the keyboard focus moved/);
       await human.click("take");
       assert.match(await cli("status"), /in control: the user/);
       await human.click("back");
