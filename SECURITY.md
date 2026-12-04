@@ -15,6 +15,11 @@ acknowledge reports within 7 days and will keep you updated until a fix ships.
 
 open-eyes is pre-1.0. Only the latest release on `main` receives security fixes.
 
+## Verifying a release
+
+Packages published from GitHub Actions carry signed provenance. After installing
+open-eyes in a project, check it with `npm audit signatures`.
+
 ## Scope notes
 
 - The site policy, confirmations and audit log (`open-eyes policy`, `open-eyes log`)

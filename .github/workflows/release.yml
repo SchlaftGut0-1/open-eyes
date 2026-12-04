@@ -82,8 +82,8 @@ jobs:
 
           ## Install
 
-          Download \`$FILE\` below, then \`npm install -g ./$FILE\`. Requires Node.js 22+ and a
-          Chromium-based browser. Verify where it was built with
+          \`npm install -g open-eyes@$version\`, or download \`$FILE\` below. Requires Node.js 22+
+          and a Chromium-based browser. Verify where it was built with
           \`gh attestation verify $FILE --repo $GITHUB_REPOSITORY\`, or offline with the attached
           bundle: \`gh attestation verify $FILE --bundle $FILE.sigstore.json --repo $GITHUB_REPOSITORY\`.
           EOF
@@ -92,3 +92,21 @@ jobs:
           if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "$FILE" "$FILE.sha256" "$FILE.sigstore.json" "$FILE.intoto.jsonl" "${prerelease[@]}" \
             --title "open-eyes $version" --notes-file notes.md --verify-tag
+
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing and provenance
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Publish the released package to npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "*.tgz"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; else tag=latest; fi
+          npm publish ./*.tgz --provenance --access public --tag "$tag"

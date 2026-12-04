@@ -35,15 +35,14 @@ what it is doing** as it happens.
 
 ## Install
 
-You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge. Install the package
-from the latest [release](https://github.com/SchlaftGut0-1/open-eyes/releases):
+You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge:
 
 ```bash
-npm install -g https://github.com/SchlaftGut0-1/open-eyes/releases/download/v0.6.0/open-eyes-0.6.0.tgz
+npm install -g open-eyes
 ```
 
 To check the package first, download it with its checksum and provenance from the
-release page, then:
+[release page](https://github.com/SchlaftGut0-1/open-eyes/releases), then:
 
 ```bash
 sha256sum -c open-eyes-0.6.0.tgz.sha256
