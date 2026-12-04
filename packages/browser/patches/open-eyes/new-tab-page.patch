@@ -155,7 +155,7 @@
 +        <span>Search or type an address</span>
 +        <kbd>Ctrl L</kbd>
 +      </button>
-+      <p id="hint">Your agents work in their own spaces, beside you. Open the agent panel with the eye at the top right.</p>
++      <p id="hint">Open the agent panel with the eye at the top right.</p>
 +    </main>
      <script type="module" src="new_tab_page_third_party.js"></script>
      <link rel="stylesheet" href="chrome://resources/css/text_defaults_md.css">
@@ -235,11 +235,10 @@
    // ThemeServiceObserver:
 --- a/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom
 +++ b/chrome/browser/ui/webui/new_tab_page_third_party/new_tab_page_third_party.mojom
-@@ -39,6 +39,8 @@
+@@ -39,6 +39,7 @@
  interface PageHandler {
    // Called to update the theme.
    UpdateTheme();
-+  // Gives the omnibox invisible focus, so typing on the page goes there.
 +  FocusOmnibox();
  };
  
