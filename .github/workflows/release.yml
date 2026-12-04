@@ -111,5 +111,6 @@ jobs:
         run: |
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "*.tgz"
           gh attestation verify ./*.tgz --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF"
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=next; else tag=latest; fi
-          npm publish ./*.tgz --provenance --access public --tag "$tag"
+          tag=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=(--tag next); fi
+          npm publish ./*.tgz --provenance --access public "${tag[@]}"
