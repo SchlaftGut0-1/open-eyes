@@ -17,7 +17,8 @@ const execFileAsync = promisify(execFile);
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 const fixture = (name: string) => pathToFileURL(join(import.meta.dirname, "fixtures", name)).href;
 
-const root = mkdtempSync(join(tmpdir(), "open-eyes-e2e-"));
+// macOS limits socket paths to 103 characters, and its own temp folder takes half of them.
+const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "open-eyes-e2e-"));
 const port = 9400 + Math.floor(Math.random() * 500);
 const env = {
   ...process.env,
@@ -115,7 +116,7 @@ async function humanAt(): Promise<{
   };
 }
 
-describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no Chromium-based browser" }, () => {
+describe("open-eyes against a real browser", { skip: findBrowser() || process.env.CI ? false : "no Chromium-based browser" }, () => {
   before(() => cli("launch", "--headless"));
 
   after(async () => {
@@ -277,8 +278,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
       assert.match(await cli("disconnect"), /disconnected/);
     }
     assert.throws(() => process.kill(daemonPid, 0), "the daemon should have exited");
-    const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { url: string }[];
-    assert.ok(!pages.some((p) => /fixtures\/(form|links|search)\.html$/.test(p.url)), "disconnect closes every space's window");
+    await until(async () => {
+      const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { url: string }[];
+      return !pages.some((p) => /fixtures\/(form|links|search)\.html$/.test(p.url));
+    }, "disconnect to close every space's window");
     assert.doesNotMatch(await cli("spaces"), /^a:/m);
     assert.match(await cli("status"), new RegExp(`on port ${port}`));
   });
@@ -616,7 +619,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     await cli("eval", "positions.clear(), 1");
     const intoView = await cli("scroll", refOf(await cli("snapshot", "--find", "Bottom button"), "button Bottom button"));
     assert.match(intoView, /button Bottom button @\d+/);
-    assert.ok(Number(await cli("eval", "positions.size")) >= 2, "scrolling to the element was smooth");
+    // With animations off in the system, as on GitHub's Windows runners, Chrome jumps there.
+    const still = (await cli("eval", "matchMedia('(prefers-reduced-motion: reduce)').matches")) === "true";
+    assert.ok(Number(await cli("eval", "positions.size")) >= (still ? 1 : 2), "scrolling to the element was smooth");
   });
 
   test("snapshot finds what is on screen on a scaled screen", async () => {
@@ -954,7 +959,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
   test("press sends key combinations", async () => {
     await cli("open", fixture("form.html"));
     await cli("fill", refOf(await cli("snapshot"), "textbox Name"), "Ana María");
-    await cli("press", "Control+a"); // Selects the field's text, typing no "a".
+    await cli("press", process.platform === "darwin" ? "Meta+a" : "Control+a");
     await cli("press", "Backspace");
     assert.equal(await cli("eval", "document.getElementById('name').value"), "");
     await cli("press", "Tab");

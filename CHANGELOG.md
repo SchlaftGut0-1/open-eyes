@@ -32,6 +32,16 @@ All notable changes to open-eyes are documented here. The format follows
   browser itself refuses the agent's clicks, keys and navigations. Agent tabs are marked
   in the tab rail (#185).
 
+### Fixed
+
+- open-eyes now runs its whole test suite on macOS and Windows too, which found these (#26):
+  - Windows: `launch` finds Chrome, Chromium, Brave and Edge where they are installed,
+    `open-eyes dialog` can answer dialogs, and two commands at once no longer fail with
+    `EPERM`.
+  - macOS: `launch` also finds Edge, `press Meta+a` (also `c`, `v`, `x` and `z`) works, and
+    dialogs work in spaces with long names.
+- A slow page gets 5 seconds to answer, instead of 2, before open-eyes says it is blocked.
+
 ## [0.6.0] - 2026-10-28
 
 ### Security

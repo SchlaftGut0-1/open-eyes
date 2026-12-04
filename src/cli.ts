@@ -70,7 +70,8 @@ Page (works in the agent's own window)
     --right, --double    Right-click (context menus) or double-click instead
   fill <@N> <text>       Replace the content of a field
   press <key>            Press a key (Enter, Tab, Escape, ArrowDown, a, ...), with
-                         Alt+, Control+, Meta+ or Shift+ for a combination (Control+a)
+                         Alt+, Control+, Meta+ or Shift+ for a combination
+                         (Control+a, or Meta+a on macOS)
   select <@N> <option>   Choose an option by its text in a dropdown (native or custom)
   hover <@N>             Move the mouse over an element and report what appeared
   drag <@N> <@M>         Drag an element onto another (lists, boards, drop zones)

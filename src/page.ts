@@ -76,6 +76,8 @@ const KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
 
 // CDP's modifier bits for Input.dispatchKeyEvent.
 const MODIFIERS: Record<string, number> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+// macOS runs these Meta+ shortcuts from its menu bar, which CDP's key events never reach.
+const MAC_COMMANDS: Record<string, string> = { a: "selectAll", c: "copy", v: "paste", x: "cut", z: "undo" };
 
 // Resolves once the DOM has gone QUIET_MS without changes (or after MAX_MS for pages that
 // never stop, like carousels), so frameworks can finish re-rendering after an action.
@@ -230,7 +232,7 @@ const FIND_FILE_INPUT = `function () {
 const CONFIRM_TIMEOUT_MS = 120_000;
 
 /** How long a page may take to answer before open-eyes says it is blocked. */
-const BLOCKED_MS = 2000;
+const BLOCKED_MS = 5000;
 
 const BLOCKED_BY_DIALOG =
   "the page is not responding: it is running a script that never ends, or showing a dialog " +
@@ -540,9 +542,10 @@ export class Page {
     }
     // With Alt, Control or Meta held, a key is a shortcut and types nothing.
     const def = modifiers & ~MODIFIERS.Shift ? { ...known, text: undefined } : known;
+    const command = process.platform === "darwin" && modifiers === MODIFIERS.Meta ? MAC_COMMANDS[base] : undefined;
     const dispatch = async () => {
       const common = { key: base === "Space" ? " " : base, code: def.code, windowsVirtualKeyCode: def.keyCode, modifiers };
-      await this.#send("Input.dispatchKeyEvent", { type: def.text ? "keyDown" : "rawKeyDown", text: def.text, ...common });
+      await this.#send("Input.dispatchKeyEvent", { type: def.text ? "keyDown" : "rawKeyDown", text: def.text, commands: command && [command], ...common });
       await this.#send("Input.dispatchKeyEvent", { type: "keyUp", ...common });
     };
     if (!announce) {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,13 +42,28 @@ test("spaces keep their own windows and never undo each other's shared changes",
   assert.equal(inSpace("a", () => loadState()).targetId, TARGET(2));
 });
 
+test("a command reads the whole state while another one writes it", async () => {
+  saveState({ ...loadState(), targetId: TARGET(4) });
+  const url = new URL("../src/state.ts", import.meta.url).href;
+  const script = `const { loadState, saveState } = await import(${JSON.stringify(url)}); console.log("started"); for (let i = 0; i < 1000; i++) saveState({ ...loadState(), nextRef: i + 1 });`;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const exit = once(writer, "exit");
+  await once(writer.stdout, "data");
+  while (writer.exitCode === null) {
+    for (let i = 0; i < 50; i++) assert.equal(loadState().targetId, TARGET(4));
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(await exit, [0, null]);
+});
+
 test("a closed space is forgotten while its watcher deletes its own files", async () => {
   for (let round = 0; round < 5; round++) {
     const dir = spaceDir("gone");
     mkdirSync(dir, { recursive: true });
     for (let i = 0; i < 3000; i++) writeFileSync(join(dir, `f${i}`), "");
-    const watcher = spawn("sh", ["-c", `for i in $(seq 2999 -1 0); do rm -f "${dir}/f$i"; done`]);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const deleteAll = `console.log("started"); for (let i = 2999; i >= 0; i--) fs.rmSync(${JSON.stringify(dir)} + "/f" + i, { force: true })`;
+    const watcher = spawn(process.execPath, ["-e", deleteAll]);
+    await once(watcher.stdout, "data");
     forgetSpace("gone");
     await new Promise((resolve) => watcher.on("exit", resolve));
     assert.ok(!spaces().includes("gone"), `round ${round}`);
