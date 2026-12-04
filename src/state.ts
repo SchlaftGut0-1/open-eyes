@@ -164,10 +164,10 @@ export function loadState(name = space()): State {
 }
 
 /** Writes whole or not at all: a command reading at the same time never sees half a file. */
-function write(file: string, data: object): void {
+function write(file: string, data: () => object): void {
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 });
   for (let tries = 1; ; tries++) {
+    writeFileSync(temporary, JSON.stringify(data(), null, 2), { mode: 0o600 });
     try {
       return renameSync(temporary, file);
     } catch (error) {
@@ -185,11 +185,11 @@ function write(file: string, data: object): void {
 export function saveState(state: State): void {
   const { port, daemonPid, showTokens, ...window } = state;
   mkdirSync(spaceDir(), { recursive: true, mode: 0o700 });
-  write(windowFile(space()), window);
+  write(windowFile(space()), () => window);
   const mine: Shared = { port, daemonPid, showTokens };
   const disk = readState(stateFile);
   const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
   if (!changed.length) return;
   // Keeps the other fields as they are now (also a window from before 0.7.0).
-  write(stateFile, { ...disk, ...Object.fromEntries(changed.map((key) => [key, mine[key]])) });
+  write(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
 }
