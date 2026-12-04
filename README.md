@@ -35,20 +35,20 @@ what it is doing** as it happens.
 
 ## Install
 
-You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge. Install the package
-from the latest [release](https://github.com/SchlaftGut0-1/open-eyes/releases):
+You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge:
 
 ```bash
-npm install -g https://github.com/SchlaftGut0-1/open-eyes/releases/download/v0.6.0/open-eyes-0.6.0.tgz
+npm install -g open-eyes
 ```
 
-To check the package first, download it with its checksum and provenance from the
-release page, then:
+To check the latest [release](https://github.com/SchlaftGut0-1/open-eyes/releases) before
+installing it, in an empty folder:
 
 ```bash
-sha256sum -c open-eyes-0.6.0.tgz.sha256
-gh attestation verify open-eyes-0.6.0.tgz -R SchlaftGut0-1/open-eyes
-npm install -g ./open-eyes-0.6.0.tgz
+gh release download -R SchlaftGut0-1/open-eyes -p '*.tgz*'
+sha256sum -c open-eyes-*.sha256
+gh attestation verify open-eyes-*.tgz -R SchlaftGut0-1/open-eyes
+npm install -g ./open-eyes-*.tgz
 ```
 
 To use it from an agent, copy the skill into your agent's skills directory (for Claude

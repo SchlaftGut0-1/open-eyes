@@ -8,6 +8,8 @@ All notable changes to open-eyes are documented here. The format follows
 
 ### Added
 
+- Install from npm with `npm install -g open-eyes`. Releases are published there from
+  GitHub Actions with signed provenance (#25, #79).
 - open-eyes Browser built on Chromium, in `packages/browser`: Chromium 156 with
   ungoogled-chromium's patches and our own on top, built on Linux
   with `packages/browser/scripts/build.sh`. It is named open-eyes Browser, with the eye
