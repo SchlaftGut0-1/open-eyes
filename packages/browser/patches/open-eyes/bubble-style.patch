@@ -1,11 +1,12 @@
 --- a/chrome/browser/ui/color/open_eyes_color_mixer.cc
 +++ b/chrome/browser/ui/color/open_eyes_color_mixer.cc
-@@ -99,4 +99,16 @@
+@@ -99,4 +99,17 @@
    mixer[ui::kColorMenuItemForegroundDisabled] = {p.disabled};
    mixer[ui::kColorMenuIcon] = {p.muted};
    mixer[ui::kColorMenuIconDisabled] = {p.disabled};
-+  mixer[ui::kColorSysPrimary] = {kColorOpenEyesAgent};
-+  mixer[ui::kColorSysOnPrimary] = {SK_ColorWHITE};
++  mixer[ui::kColorSysPrimary] = {dark ? SkColorSetRGB(0x9d, 0x86, 0xff)
++                                      : SkColorSetRGB(0x6a, 0x4c, 0xf0)};
++  mixer[ui::kColorSysOnPrimary] = {dark ? p.frame : SK_ColorWHITE};
 +  mixer[ui::kColorSysStateFocusRing] = {kColorOpenEyesAgent};
 +  mixer[ui::kColorSysSurface] = {p.omnibox};
 +  mixer[ui::kColorSysOnSurface] = {p.text};

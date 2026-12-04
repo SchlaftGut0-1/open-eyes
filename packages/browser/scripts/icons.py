@@ -8,9 +8,6 @@ usage: icons.py <chromium-src> [<.icon path> ...]
 Each ICONS entry maps a .icon path to Lucide names, drawn in order, or to
 literal .icon command lines. The file keeps its license header and its first
 CANVAS_DIMENSIONS, and the 24-unit Lucide grid is scaled to that canvas.
-
-Each FAVICONS entry maps an internal page's favicon PNG, under every
-default_<scale>_percent folder it has, to a Lucide name drawn in our accent.
 """
 
 import math
