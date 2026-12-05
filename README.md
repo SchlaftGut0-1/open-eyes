@@ -1,6 +1,7 @@
 # open-eyes
 
 [![CI](https://github.com/SchlaftGut0-1/open-eyes/actions/workflows/ci.yml/badge.svg)](https://github.com/SchlaftGut0-1/open-eyes/actions/workflows/ci.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15839/badge)](https://www.bestpractices.dev/projects/15839)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/SchlaftGut0-1/open-eyes/badge)](https://scorecard.dev/viewer/?uri=github.com/SchlaftGut0-1/open-eyes)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -8,16 +9,19 @@ Give your AI agents eyes. `open-eyes` lets Claude Code, Codex, Cursor, opencode,
 agent with a terminal see and drive a **real, visible browser**, and lets **you watch
 what it is doing** as it happens.
 
+<img src="site/demo.gif" width="1000" alt="An agent searches a book shop and adds a book to the cart. The user takes control, writes a gift note and hands control back. The agent asks before placing the order, and the user presses Allow.">
+
 **Site:** https://schlaftgut0-1.github.io/open-eyes/ · [Benchmarks](https://schlaftgut0-1.github.io/open-eyes/benchmarks.html)
 
 - **Your browser, no fork.** Works with stock Chromium, Chrome, Brave, or Edge over the
   Chrome DevTools Protocol. Use a dedicated profile (`launch`) or your everyday browser
   with all your logins (`connect`).
 - **You can see the agent.** It works in its own window with a live overlay: a cursor
-  that moves to each target, a highlight on the element it is about to touch, and a
-  banner describing the step.
+  that moves to each target, a colored frame that shows who is in control, and a banner
+  describing the step.
 - **Take control any time.** Press **Take control** in the agent's window to pause it,
-  do what you need, and hand it back. Agents can also ask for help with
+  do what you need, and hand it back. In open-eyes Browser the buttons are in the
+  **Agent** side panel, which also lists the agent's steps. Agents can also ask for help with
   `open-eyes handoff "Please log in"` and wait for you.
 - **Guardrails against prompt injection.** Allow and block lists keep the agent on the
   sites you choose; risky actions (paying, sending, deleting, submitting, typing a
@@ -34,20 +38,20 @@ what it is doing** as it happens.
 
 ## Install
 
-You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge. Install the package
-from the latest [release](https://github.com/SchlaftGut0-1/open-eyes/releases):
+You need Node.js 22 or newer and Chromium, Chrome, Brave or Edge:
 
 ```bash
-npm install -g https://github.com/SchlaftGut0-1/open-eyes/releases/download/v0.6.0/open-eyes-0.6.0.tgz
+npm install -g open-eyes
 ```
 
-To check the package first, download it with its checksum and provenance from the
-release page, then:
+To check the latest [release](https://github.com/SchlaftGut0-1/open-eyes/releases) before
+installing it, in an empty folder:
 
 ```bash
-sha256sum -c open-eyes-0.6.0.tgz.sha256
-gh attestation verify open-eyes-0.6.0.tgz -R SchlaftGut0-1/open-eyes
-npm install -g ./open-eyes-0.6.0.tgz
+gh release download -R SchlaftGut0-1/open-eyes -p '*.tgz*'
+sha256sum -c open-eyes-*.sha256
+gh attestation verify open-eyes-*.tgz -R SchlaftGut0-1/open-eyes
+npm install -g ./open-eyes-*.tgz
 ```
 
 To use it from an agent, copy the skill into your agent's skills directory (for Claude
@@ -81,6 +85,13 @@ Chrome asks for approval on every new connection, so open-eyes keeps a single ap
 connection in a small background daemon and routes commands through a private local
 socket (readable only by your user). The agent works in its own window; your tabs are
 left alone. `open-eyes disconnect` closes that window and stops the daemon.
+
+## open-eyes Browser (in progress)
+
+Our own browser, built on Chromium in `packages/browser`: Chromium with
+ungoogled-chromium's patches and our own on top. It is named open-eyes Browser, keeps its
+profile in `~/.config/open-eyes-browser` apart from Chromium's, and Google sign-in works in
+it. For now it is built from source on Linux; see `packages/browser/README.md`.
 
 ## Local model (optional)
 
@@ -202,8 +213,18 @@ agent that is itself compromised: it has a shell and could edit the policy file.
 | `log` | Show the last actions the agent took |
 | `usage [show\|hide\|reset]` | Tokens each command cost the agent; `show` puts a live counter in the agent window |
 | `close` | Close the agent window |
+| `spaces` | List the spaces and the page each one shows |
 
 Set `OPEN_EYES_SLOWMO=0` to drop the pause that lets you follow each action.
+
+Several agents can work side by side: add `--space <name>` to any command (or set
+`OPEN_EYES_SPACE=<name>`) and that agent gets its own window, refs and take-control
+state, named on its banner. `close --space <name>` closes the window and forgets the space. Commands in
+different spaces can run at the same time. They share one browser, which has two limits:
+only one window has the keyboard focus, so a page that reacts to losing it (a menu that
+closes on blur) behaves as in a background window; and downloads are browser-wide, so a
+download that starts while another space is downloading may be reported to that space.
+Within one space, run one command at a time.
 
 ## How it works
 
@@ -225,4 +246,5 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
 
 ## Status
 
-Early MVP. Next up: several parallel agent windows ("spaces").
+Stable since 1.0.0: commands and their options change only in a new major version.
+open-eyes Browser, in `packages/browser`, is a preview.

@@ -6,6 +6,59 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-05
+
+### Security
+
+- Pressing a risky button with Enter or Space, or by dragging it, waits for your Allow or
+  Deny like a click. Before, the keyboard was a way around the question.
+- A blocked site stays blocked when its address is written with a final dot
+  (`https://example.com./`) or behind `view-source:` or `blob:`.
+- A policy file that is damaged or has a bad entry now allows nothing and says so. Before,
+  it was ignored, which allowed every site.
+- The usage log no longer keeps passwords or queries that are part of an address.
+  `open-eyes usage reset` deletes what earlier versions kept.
+- With `policy confirm always`, `eval` and `drag` ask too.
+- Your answer counts only for what it was asked about: if the page changes, the element moves
+  or its iframe loads something else, or the keyboard focus moves, the action stops. This also
+  holds with `confirm always`.
+
+### Added
+
+- Install from npm with `npm install -g open-eyes`. Releases are published there from
+  GitHub Actions with signed provenance (#25, #79).
+- A preview of open-eyes Browser, built on Chromium, in `packages/browser`: Chromium 156 with
+  ungoogled-chromium's patches and our own on top, built on Linux
+  with `packages/browser/scripts/build.sh`. It is named open-eyes Browser, with the eye
+  icon, in its window, pages and text in every language, and keeps its profile, policies
+  and native messaging hosts apart from Chromium's. Google sign-in works in it (#177). It
+  is open-eyes purple by default, with our own palette for the frame, toolbar, tabs and
+  address bar in light and dark; tabs run down a slim rail of icons on the left; and the
+  profile button shows only in incognito and guest windows (#184, #181).
+- Spaces: several agents can work in the same browser at once, each in its own window.
+  Add `--space <name>` to any command (or set `OPEN_EYES_SPACE`) and that agent gets its
+  own window, refs, snapshot baseline, take-control state and dialog watcher; the banner
+  shows the space's name. `open-eyes spaces` lists them, and `close --space <name>` closes
+  one and forgets it; `disconnect` closes the windows of every space. Without a space,
+  commands use the `default` one, as before (#23). Commands in different spaces can run
+  at the same time: each space writes only its own state, every write is atomic, and a
+  command writes back only the shared settings it changed itself (#24).
+- An **Agent** side panel in open-eyes Browser, pinned to the toolbar. It shows the
+  agent's steps live in the active tab, and its **Take control** and **Hand back**
+  buttons replace the overlay's in that browser. While the user is in control the
+  browser itself refuses the agent's clicks, keys and navigations. Agent tabs are marked
+  in the tab rail (#185).
+
+### Fixed
+
+- open-eyes now runs its whole test suite on macOS and Windows too, which found these (#26):
+  - Windows: `launch` finds Chrome, Chromium, Brave and Edge where they are installed,
+    `open-eyes dialog` can answer dialogs, and two commands at once no longer fail with
+    `EPERM`.
+  - macOS: `launch` also finds Edge, `press Meta+a` (also `c`, `v`, `x` and `z`) works, and
+    dialogs work in spaces with long names.
+- A slow page gets 5 seconds to answer, instead of 2, before open-eyes says it is blocked.
+
 ## [0.6.0] - 2026-10-28
 
 ### Security
@@ -330,7 +383,8 @@ cost 11,423 tokens now costs 5,121.
   `eval`, multi-step `run` scripts, a live overlay showing each action, and an agent
   skill.
 
-[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.4.1...v0.4.2

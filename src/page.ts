@@ -7,10 +7,11 @@ import { pathToFileURL } from "node:url";
 import { audit, type AuditEntry } from "./audit.ts";
 import { describeDialog, openDialog, type Dialog } from "./dialogs.ts";
 import type { CDP } from "./cdp.ts";
+import { browserControl, overlayControl, TAKEN_BY_USER, type Control } from "./control.ts";
 import { decisionExpression, OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
 import { blockedReason, isRiskyClick, loadPolicy, PolicyError, type Policy } from "./policy.ts";
 import { formatSnapshot, nodeKey, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
-import { stateDir, type Ref, type State } from "./state.ts";
+import { space, spaceDir, stateDir, type Ref, type State } from "./state.ts";
 import { diffLines, findLines, interactiveIndexes, paginate, refsByName, subtree, viewportView, type Position } from "./view.ts";
 
 export type Box = { x: number; y: number; width: number; height: number };
@@ -35,7 +36,7 @@ const PAGE_CHANGE_SHARE = 0.5;
 /** The URL without its #fragment: jumping to a section is not a page change. */
 const withoutHash = (url: string) => url.replace(/#.*$/, "");
 /** The last snapshot's text, the baseline for diffs. */
-const baselineFile = join(stateDir, "snapshot.txt");
+const baselineFile = () => join(spaceDir(), "snapshot.txt");
 
 export type SnapshotOptions = {
   /** The whole page instead of what is on screen. */
@@ -75,6 +76,8 @@ const KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
 
 // CDP's modifier bits for Input.dispatchKeyEvent.
 const MODIFIERS: Record<string, number> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+// macOS runs these Meta+ shortcuts from its menu bar, which CDP's key events never reach.
+const MAC_COMMANDS: Record<string, string> = { a: "selectAll", c: "copy", v: "paste", x: "cut", z: "undo" };
 
 // Resolves once the DOM has gone QUIET_MS without changes (or after MAX_MS for pages that
 // never stop, like carousels), so frameworks can finish re-rendering after an action.
@@ -158,18 +161,19 @@ const RISKY_FORM = `(form) => {
 }`;
 
 // Whether Enter in the focused field submits a form worth asking about.
-const SUBMITS_RISKY_FORM = `(() => {
-  const form = document.activeElement?.closest?.("form");
+const ENTER_SUBMITS_RISKY_FORM = `function () {
+  const form = this.closest?.("form");
   return !!form && (${RISKY_FORM})(form);
-})()`;
+}`;
 
 // Whether clicking this element submits a form worth asking about: a submit button (a
 // <button> without a type is one) or a submit/image input, of a form.
 const CLICK_SUBMITS_RISKY_FORM = `function () {
+  const button = this.closest?.("button, input");
   const submits =
-    (this instanceof HTMLButtonElement && this.type === "submit") ||
-    (this instanceof HTMLInputElement && (this.type === "submit" || this.type === "image"));
-  return submits && !!this.form && (${RISKY_FORM})(this.form);
+    (button instanceof HTMLButtonElement && button.type === "submit") ||
+    (button instanceof HTMLInputElement && (button.type === "submit" || button.type === "image"));
+  return submits && !!button.form && (${RISKY_FORM})(button.form);
 }`;
 
 // Whether the element is a disabled control: disabled itself or by its fieldset (:disabled),
@@ -229,7 +233,7 @@ const FIND_FILE_INPUT = `function () {
 const CONFIRM_TIMEOUT_MS = 120_000;
 
 /** How long a page may take to answer before open-eyes says it is blocked. */
-const BLOCKED_MS = 2000;
+const BLOCKED_MS = 5000;
 
 const BLOCKED_BY_DIALOG =
   "the page is not responding: it is running a script that never ends, or showing a dialog " +
@@ -261,16 +265,26 @@ export class Page {
   #sessionId: string;
   #state: State;
   #policy: Policy;
+  #browserDecides: boolean;
+  #control: Control;
   /** Cross-origin iframes, by frame id: their session, the frame holding them, and their <iframe>. */
   #frames = new Map<string, { session: string; parent?: string; owner?: number }>();
   /** Sessions already told to attach to their cross-origin iframes. */
   #autoAttached = new Set<string>();
 
-  constructor(cdp: CDP, sessionId: string, state: State) {
+  constructor(cdp: CDP, sessionId: string, state: State, browserDecides = false) {
     this.#cdp = cdp;
     this.#sessionId = sessionId;
     this.#state = state;
     this.#policy = loadPolicy();
+    this.#browserDecides = browserDecides;
+    const draw = (cmd: OverlayCommand, owner?: Owner) => this.#overlay(cmd, owner);
+    this.#control = browserDecides
+      ? browserControl((method, params) => cdp.send(method, params), () => this.#state.targetId, draw)
+      : overlayControl(draw, async () => {
+          const owner = ((await this.#evaluateInOverlayWorld(OWNER_EXPRESSION).catch(() => null)) as Owner) ?? null;
+          return owner ?? (this.#state.owner === "user" ? "user" : null);
+        });
     cdp.on("Target.attachedToTarget", ({ sessionId: session, targetInfo }, parentSession) => {
       if (targetInfo.type !== "iframe") return;
       const parent = [...this.#frames].find(([, info]) => info.session === parentSession)?.[0];
@@ -447,11 +461,14 @@ export class Page {
       const box = await this.#locate(backendNodeId, ref, frame);
       const x = box.x + box.width / 2;
       const y = box.y + box.height / 2;
+      const submits = this.#policy.confirm === "risky" && (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+      const control = await this.#riskyControl(backendNodeId, frame);
       await this.#announce({ label: `${verb} ${label}`, x, y, busy: true });
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
-        const submits = (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
-        await this.#confirm(submits ? `${verb} ${label}, which submits a form` : `${verb} ${label}`, submits || isRiskyClick(label));
+        const on = control && control !== label ? ` on ${control}` : "";
+        const asked = await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
+        if (asked) await this.#stillAt(backendNodeId, ref, frame, box);
       }
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
@@ -529,9 +546,10 @@ export class Page {
     }
     // With Alt, Control or Meta held, a key is a shortcut and types nothing.
     const def = modifiers & ~MODIFIERS.Shift ? { ...known, text: undefined } : known;
+    const command = process.platform === "darwin" && modifiers === MODIFIERS.Meta ? MAC_COMMANDS[base] : undefined;
     const dispatch = async () => {
       const common = { key: base === "Space" ? " " : base, code: def.code, windowsVirtualKeyCode: def.keyCode, modifiers };
-      await this.#send("Input.dispatchKeyEvent", { type: def.text ? "keyDown" : "rawKeyDown", text: def.text, ...common });
+      await this.#send("Input.dispatchKeyEvent", { type: def.text ? "keyDown" : "rawKeyDown", text: def.text, commands: command && [command], ...common });
       await this.#send("Input.dispatchKeyEvent", { type: "keyUp", ...common });
     };
     if (!announce) {
@@ -541,10 +559,20 @@ export class Page {
     return this.#audited("press", key, async (entry) => {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
-      const submits = base === "Enter" && (await this.#evaluate(SUBMITS_RISKY_FORM));
-      await this.#confirm("press Enter, which submits a form", submits === true);
+      const presses = ["Enter", "Space", " "].includes(base);
+      const mode = this.#policy.confirm;
+      const rule = presses ? (base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined;
+      const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
+      const before = await focus();
+      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
+      const moved = await focus().then((now) => now?.node !== before?.node, () => true);
+      if (moved) {
+        await finishDownload().catch(() => {});
+        await network().catch(() => {});
+        throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+      }
       await dispatch();
       await this.#settle(10_000);
       await this.#leaveIfBlocked();
@@ -616,7 +644,16 @@ export class Page {
       const start = await this.#locate(source.backendNodeId, source.ref, source.frame, { scroll: false });
       const a = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
       const b = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
+      const risky =
+        this.#policy.confirm === "risky" &&
+        ((await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true ||
+          (await this.#riskyControl(source.backendNodeId, source.frame)) !== undefined ||
+          (await this.#riskyControl(target.backendNodeId, target.frame)) !== undefined);
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
+      if (await this.#confirm(`drag ${source.label} to ${target.label}`, risky)) {
+        await this.#stillAt(source.backendNodeId, source.ref, source.frame, start);
+        await this.#stillAt(target.backendNodeId, target.ref, target.frame, end);
+      }
       const network = await this.#trackNetwork();
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -840,6 +877,7 @@ export class Page {
     // Never the code: it may set a field to a secret, as fill's text may be one.
     return this.#audited("eval", `(${expression.length} characters)`, async () => {
       await this.#guard();
+      await this.#confirm("run JavaScript in the page", false);
       return this.#evaluate(expression);
     });
   }
@@ -865,13 +903,12 @@ export class Page {
    * (log in, solve a captcha...); without one, waits only if the user took control.
    */
   async handoff(message: string | undefined, timeoutMs = 600_000): Promise<string> {
-    const owner = await this.#overlay(message === undefined ? { type: "show" } : { type: "handoff", message });
+    const owner = await this.#control.handoff(message);
     if (owner !== "user") return "the agent is in control; the user has not taken over";
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await sleep(500);
-      // A navigation wipes the page's memory of who is in control: claim it again for the user.
-      if ((await this.#overlay({ type: "claim", message })) === "agent") {
+      if ((await this.#control.poll(message)) === "agent") {
         return `the user handed control back; now on ${await this.url()}. Take a new snapshot before acting.`;
       }
     }
@@ -884,9 +921,8 @@ export class Page {
     await this.#overlay({ type: "usage", text });
   }
 
-  async owner(): Promise<Owner> {
-    const owner = ((await this.#evaluateInOverlayWorld(OWNER_EXPRESSION).catch(() => null)) as Owner) ?? null;
-    return owner ?? (this.#state.owner === "user" ? "user" : null);
+  owner(): Promise<Owner> {
+    return this.#control.owner();
   }
 
   async url(): Promise<string> {
@@ -899,7 +935,9 @@ export class Page {
   }
 
   #send<T = any>(method: string, params: object = {}): Promise<T> {
-    return this.#cdp.send<T>(method, params, this.#sessionId);
+    return this.#cdp.send<T>(method, params, this.#sessionId).catch((error: Error) => {
+      throw error.message.endsWith(TAKEN_BY_USER) ? new Error(USER_IN_CONTROL) : error;
+    });
   }
 
   /** Sends to the session holding `frame`'s nodes: a cross-origin iframe's own, or the page's. */
@@ -1020,15 +1058,15 @@ export class Page {
     let previous: string[] | undefined;
     if (sameDocument) {
       try {
-        const saved = readFileSync(baselineFile, "utf8");
+        const saved = readFileSync(baselineFile(), "utf8");
         previous = saved ? saved.split("\n") : [];
       } catch {
         // No baseline yet.
       }
     }
     Object.assign(this.#state, { refs, refsLoaderId: loaderId, nextRef });
-    mkdirSync(stateDir, { recursive: true });
-    if (!rows) writeFileSync(baselineFile, text); // Diffs compare snapshots of the same shape.
+    mkdirSync(spaceDir(), { recursive: true });
+    if (!rows) writeFileSync(baselineFile(), text); // Diffs compare snapshots of the same shape.
     return { lines: text ? text.split("\n") : [], previous, lineNodes };
   }
 
@@ -1184,11 +1222,12 @@ export class Page {
   /** Runs `functionDeclaration` with the element as `this` and returns its value. */
   async #callOn(backendNodeId: number, frame: string | undefined, functionDeclaration: string): Promise<unknown> {
     const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
-    const { result } = await this.#sendIn<{ result: { value?: unknown } }>(frame, "Runtime.callFunctionOn", {
+    const { result, exceptionDetails } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration,
       returnByValue: true,
     });
+    if (exceptionDetails) throw new Error(`could not check the element: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
     return result.value;
   }
 
@@ -1238,36 +1277,86 @@ export class Page {
     throw new PolicyError("blocked", `the page went to ${url}, but ${reason}; open-eyes left it`);
   }
 
+  /** A click on an icon or text presses the button or link around it. */
+  async #riskyControl(backendNodeId: number, frame?: string): Promise<string | undefined> {
+    if (this.#policy.confirm !== "risky") return undefined;
+    const { nodes } = await this.#sendIn<{ nodes: AXNode[] }>(frame, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
+    let node = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
+    while (node) {
+      const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
+      if (isRiskyClick(label)) return label;
+      const { parentId } = node;
+      node = nodes.find((n) => n.nodeId === parentId);
+    }
+    return undefined;
+  }
+
+  /** The focused element, and what pressing it would do when `submitsRiskyForm` is given and it is risky. */
+  async #focused(submitsRiskyForm?: string): Promise<{ node: string; on?: string } | undefined> {
+    const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
+    let found: { node: AXNode; frame?: string } | undefined;
+    // Documents and iframes holding the focus are marked focused too; the innermost one, listed last, has it.
+    for (const tree of [{ nodes, frame: undefined }, ...(await this.#frameContents()).values()]) {
+      for (const node of tree.nodes) {
+        if (node.backendDOMNodeId && node.properties?.some(({ name, value }) => name === "focused" && value.value)) found = { node, frame: tree.frame };
+      }
+    }
+    if (!found) return undefined;
+    const { node, frame } = found;
+    const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
+    const key = nodeKey(frame, node.backendDOMNodeId!);
+    if (!submitsRiskyForm) return { node: key };
+    if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
+    if ((await this.#callOn(node.backendDOMNodeId!, frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
+    return { node: key };
+  }
+
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */
-  async #confirm(action: string, risky: boolean): Promise<void> {
+  async #confirm(action: string, risky: boolean): Promise<boolean> {
     const mode = this.#policy.confirm;
-    if (mode === "never" || (mode === "risky" && !risky)) return;
+    if (mode === "never" || (mode === "risky" && !risky)) return false;
     const id = randomUUID();
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      // Asked again every round, so the question comes back if the page reloads.
-      await this.#overlay({ type: "confirm", id, message: action });
-      const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
-      if (decision === "allow") {
-        this.#allowed.push(action);
-        return;
+    const asked = await this.#loaderId();
+    let reason = `the user did not allow "${action}" within ${CONFIRM_TIMEOUT_MS / 1000}s`;
+    const samePage = async () => {
+      if ((await this.#loaderId()) !== asked) throw new Error(`the page changed before the user answered "${action}"; run "open-eyes snapshot" again`);
+    };
+    try {
+      while (Date.now() < deadline) {
+        await samePage();
+        await this.#overlay({ type: "confirm", id, message: action });
+        const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
+        if (decision === "allow") {
+          await samePage();
+          this.#allowed.push(action);
+          return true;
+        }
+        if (decision === "deny") {
+          reason = `the user denied: ${action}`;
+          break;
+        }
+        await sleep(300);
       }
-      if (decision === "deny") throw new PolicyError("denied", `the user denied: ${action}`);
-      await sleep(300);
+    } catch (error) {
+      await this.#overlay({ type: "idle" });
+      throw error;
     }
-    throw new PolicyError("denied", `the user did not allow "${action}" within ${CONFIRM_TIMEOUT_MS / 1000}s`);
+    await this.#overlay({ type: "idle" });
+    throw new PolicyError("denied", reason);
   }
 
   /** Updates the overlay and returns who is in control; never fails over drawing. */
-  async #overlay(cmd: OverlayCommand): Promise<Owner> {
-    const owner = ((await this.#evaluateInOverlayWorld(overlayExpression(cmd, this.#state.owner)).catch(() => null)) as Owner) ?? null;
-    if (owner) this.#state.owner = owner;
-    return owner;
+  async #overlay(cmd: OverlayCommand, owner?: Owner): Promise<Owner> {
+    const remembered = this.#browserDecides ? (owner ?? null) : this.#state.owner;
+    const drawn = ((await this.#evaluateInOverlayWorld(overlayExpression(cmd, remembered, space(), !this.#browserDecides)).catch(() => null)) as Owner) ?? null;
+    if (drawn && !this.#browserDecides) this.#state.owner = drawn;
+    return drawn;
   }
 
   /** Shows the next action to the human, or refuses it if the human is in control. */
   async #announce(action: OverlayAction & { busy?: boolean }, pause = true): Promise<void> {
-    if ((await this.#overlay({ type: "action", ...action })) === "user") throw new Error(USER_IN_CONTROL);
+    if ((await this.#control.step(action)) === "user") throw new Error(USER_IN_CONTROL);
     if (pause && SLOWMO_MS > 0) await sleep(SLOWMO_MS);
   }
 
@@ -1342,6 +1431,15 @@ export class Page {
     } catch {
       throw new Error(`${ref} is gone or not visible; the page changed, run "open-eyes snapshot" again`);
     }
+  }
+
+  /** Throws if the element left its document or its place while the user was asked: the answer was for it there. */
+  async #stillAt(backendNodeId: number, ref: string, frame: string | undefined, box: Box): Promise<void> {
+    const now = await this.#locate(backendNodeId, ref, frame, { scroll: false }).catch(() => undefined);
+    const keys = ["x", "y", "width", "height"] as const;
+    if (now && keys.every((k) => Math.abs(now[k] - box[k]) <= 1)) return;
+    await this.#overlay({ type: "idle" });
+    throw new Error(`${ref} moved or is gone before the user's answer was used; run "open-eyes snapshot" again`);
   }
 
   /** Whether any part of the box is inside the window. */

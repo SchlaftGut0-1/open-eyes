@@ -8,7 +8,7 @@ import { CDP } from "../src/cdp.ts";
 
 test("a request nobody answers fails instead of waiting forever", async () => {
   const dir = mkdtempSync(join(tmpdir(), "open-eyes-cdp-"));
-  const path = join(dir, "silent.sock");
+  const path = process.platform === "win32" ? `\\\\.\\pipe\\open-eyes-cdp-${process.pid}` : join(dir, "silent.sock");
   // Like a page stuck in an endless script: the connection is there, no answer comes.
   const sockets: Socket[] = [];
   const server = createServer((socket) => void sockets.push(socket));

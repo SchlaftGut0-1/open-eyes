@@ -14,13 +14,17 @@ concurrency:
 
 jobs:
   build:
-    name: build (node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    name: build (node ${{ matrix.node }}${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
-      # Let every Node version report, so one failure does not hide the others.
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         node: [22, 24]
+        include:
+          - { os: macos-latest, node: 24, system: " on macOS" }
+          - { os: windows-latest, node: 24, system: " on Windows" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +39,6 @@ jobs:
       - name: Test (unit, property-based and end-to-end in headless Chrome)
         run: npm test
         env:
-          OPEN_EYES_BROWSER: google-chrome-stable
+          OPEN_EYES_BROWSER: ${{ runner.os == 'Linux' && 'google-chrome-stable' || '' }}
       - name: Smoke test the build
         run: node dist/cli.js help

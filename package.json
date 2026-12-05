@@ -1,6 +1,6 @@
 {
   "name": "open-eyes",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "description": "Give your AI agents eyes: let them see and drive your real browser while you watch.",
   "keywords": [
     "ai-agent",
@@ -37,8 +37,8 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "fast-check": "^4.10.2",
+    "@types/node": "^22.20.7",
+    "fast-check": "^4.11.0",
     "typescript": "^7.0.2"
   }
 }
