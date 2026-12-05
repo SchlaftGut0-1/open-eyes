@@ -49,6 +49,22 @@ export function audit(entry: AuditEntry): void {
   }
 }
 
+export function readAuditEntries(limit: number): (AuditEntry & { time: string })[] {
+  let lines: string[];
+  try {
+    lines = readFileSync(auditFile, "utf8").trim().split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+  return lines.slice(-limit).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /** The last `limit` entries, one readable line each. */
 export function readAudit(limit: number): string[] {
   let lines: string[];

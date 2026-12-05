@@ -86,6 +86,20 @@ connection in a small background daemon and routes commands through a private lo
 socket (readable only by your user). The agent works in its own window; your tabs are
 left alone. `open-eyes disconnect` closes that window and stops the daemon.
 
+## See the agent in a side panel
+
+A Chrome extension shows what the agent did next to the page, in Chrome, Chromium, Brave or
+Edge: each action with its time, errors, blocked sites and denials marked, and the tokens
+spent. It reads open-eyes' own logs and never runs commands.
+
+1. Run `open-eyes extension install`. It lets the extension read open-eyes' activity and
+   prints the folder the extension is in.
+2. Open `chrome://extensions`, turn on Developer mode, choose Load unpacked and pick that
+   folder.
+3. Click the open-eyes eye in the toolbar to open the panel.
+
+`open-eyes extension uninstall` removes what install added. Linux and macOS for now.
+
 ## open-eyes Browser (in progress)
 
 Our own browser, built on Chromium in `packages/browser`: Chromium with

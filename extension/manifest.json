@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "open-eyes",
+  "version": "0.7.0",
+  "description": "See what your AI agent does in this browser, in a side panel next to the page.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn4DCqJ+9aqEd7tP+bCdJlRYiL1a62riSUlIMYeyogO6yuRkwqd8HodmXMyP6G4RuxPPrCVcZy6vnVhF3bXOLWMzjpYb5E+Pak7hlhje6XKFaBvX3h7NC7+xRvW0+yfu/w7/ICp7EpB48w8rIUJMs8Z/qWl+49+sP/gwfsEJ6ESywRqRWpEfoA1MAdwfGDbh8FrB7FbyXYkgcNWatNsagx97IwkpGvWhlo5eiy27iIrSxuhztfGbm+kPsMcKeuOeIiXDGOccZG2IcMjzCeMYD0NqoE2Vs7QZPxOudV4r8ud/aFEBsU0Xv0qkb7Mh81Ji5Zw7jnpJdUYGYhiZ7ALko0wIDAQAB",
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "action": { "default_title": "open-eyes: what the agent is doing", "default_icon": { "16": "icon-16.png", "32": "icon-32.png" } },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["sidePanel", "nativeMessaging"]
+}
