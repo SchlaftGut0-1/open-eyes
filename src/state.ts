@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -144,7 +144,17 @@ function readState(file: string): ReturnType<typeof parseState> {
 const windowFile = (name: string) => join(spaceDir(name), "window.json");
 
 type Shared = { port?: number; daemonPid?: number; showTokens?: boolean };
-const SHARED = ["port", "daemonPid", "showTokens"] as const;
+const SHARED = ["port", "daemonPid"] as const;
+/** `usage show` keeps its choice apart, so it never races `connect` over state.json. */
+const tokensFile = join(stateDir, "usage-display.json");
+
+function readShowTokens(saved: { showTokens?: boolean }): boolean | undefined {
+  try {
+    return JSON.parse(readFileSync(tokensFile, "utf8")).show === true || undefined;
+  } catch {
+    return saved.showTokens; // Kept in state.json before 1.0.0.
+  }
+}
 
 /** The shared part as this command read it, so it writes back only what it changed itself. */
 let readShared: Shared | undefined;
@@ -158,9 +168,10 @@ export function loadState(name = space()): State {
   if (process.env.OPEN_EYES_PORT && !parsePort(process.env.OPEN_EYES_PORT)) {
     throw new Error(`OPEN_EYES_PORT must be a port number, got "${process.env.OPEN_EYES_PORT}"`);
   }
-  if (name === space()) readShared = { port: saved.port, daemonPid: saved.daemonPid, showTokens: saved.showTokens };
+  const showTokens = readShowTokens(saved);
+  if (name === space()) readShared = { port: saved.port, daemonPid: saved.daemonPid, showTokens };
   const port = parsePort(process.env.OPEN_EYES_PORT) ?? saved.port ?? 9222;
-  return { port, daemonPid: saved.daemonPid, showTokens: saved.showTokens, targetId, refs, refsLoaderId, nextRef, owner };
+  return { port, daemonPid: saved.daemonPid, showTokens, targetId, refs, refsLoaderId, nextRef, owner };
 }
 
 /** Writes whole or not at all: a command reading at the same time never sees half a file. */
@@ -186,33 +197,11 @@ export function saveState(state: State): void {
   const { port, daemonPid, showTokens, ...window } = state;
   mkdirSync(spaceDir(), { recursive: true, mode: 0o700 });
   writeWhole(windowFile(space()), () => window);
-  const mine: Shared = { port, daemonPid, showTokens };
-  locked(stateFile, () => {
-    const disk = readState(stateFile);
-    const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
-    if (!changed.length) return;
-    // Keeps the other fields as they are now (also a window from before 0.7.0).
-    writeWhole(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
-  });
-}
-
-/** Runs `update` while no other command updates `file`; a lock older than 2 s was left by a command that died. */
-function locked(file: string, update: () => void): void {
-  const lock = `${file}.lock`;
-  for (;;) {
-    try {
-      closeSync(openSync(lock, "wx", 0o600));
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-      if (since !== undefined && Date.now() - since > 2000) rmSync(lock, { force: true });
-      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-    }
-  }
-  try {
-    update();
-  } finally {
-    rmSync(lock, { force: true });
-  }
+  const mine: Shared = { port, daemonPid };
+  if (showTokens !== readShared?.showTokens) writeWhole(tokensFile, () => ({ show: showTokens === true }));
+  const disk = readState(stateFile);
+  const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
+  if (!changed.length) return;
+  // Keeps the other fields as they are now (also a window from before 0.7.0).
+  writeWhole(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
 }
