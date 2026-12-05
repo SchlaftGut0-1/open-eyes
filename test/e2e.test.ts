@@ -993,6 +993,52 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     }
   });
 
+  test("an answer counts only for the iframe and the element it was asked about", async () => {
+    // localhost and 127.0.0.1 are different sites, so both iframes run in their own process.
+    const server = createServer((request, response) => {
+      const port = (server.address() as { port: number }).port;
+      const pages: Record<string, string> = {
+        "/": `<iframe id=a src="http://127.0.0.1:${port}/buy"></iframe><iframe id=b src="http://127.0.0.1:${port}/buy"></iframe>`,
+        "/buy": `<button style="width: 120px; height: 40px">Delete</button>`,
+        "/keep": `<button style="width: 120px; height: 40px">Keep</button>`,
+      };
+      response.setHeader("content-type", "text/html");
+      response.end(pages[request.url ?? ""] ?? "");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    const human = await humanAt();
+    const question = () => until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+    try {
+      await cli("open", `http://localhost:${port}/`);
+      const [first] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      const clicking = cliErrorWith(ask, "click", first.trim().split(" ").pop()!);
+      await question();
+      await human.evaluate(`a.src = "http://127.0.0.1:${port}/keep"`);
+      await until(() => cli("snapshot", "--full").then((page) => page.includes("button Keep")), "the new iframe");
+      await human.click("allow");
+      assert.match(await clicking, /is gone|moved before the user's answer/);
+
+      await cli("open", `http://localhost:${port}/`);
+      const [one] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+      for (const mode of ["risky", "always"]) {
+        await human.evaluate("a.focus()");
+        await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+        const pressing = cliErrorWith({ OPEN_EYES_CONFIRM: mode }, "press", "Space");
+        await question();
+        const { x, y } = await human.evaluate("(({ x, y }) => ({ x: x + 20, y: y + 20 }))(b.getBoundingClientRect())");
+        for (const type of ["mousePressed", "mouseReleased"]) await human.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        await human.click("allow");
+        assert.match(await pressing, /the keyboard focus moved/, mode);
+      }
+    } finally {
+      human.close();
+      server.close();
+    }
+  });
+
   test("a damaged policy file allows nothing", async () => {
     const config = { XDG_CONFIG_HOME: join(root, "damaged") };
     mkdirSync(join(root, "damaged", "open-eyes"), { recursive: true });

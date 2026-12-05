@@ -467,7 +467,8 @@ export class Page {
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
         const on = control && control !== label ? ` on ${control}` : "";
-        await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
+        const asked = await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
+        if (asked) await this.#stillAt(backendNodeId, ref, frame, box);
       }
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
@@ -559,12 +560,18 @@ export class Page {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
       const presses = ["Enter", "Space", " "].includes(base);
-      const findRisk = async () => (presses && this.#policy.confirm === "risky" ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined);
-      const risk = await findRisk();
-      await this.#confirm(`press ${key}${risk?.on ?? ""}`, risk !== undefined);
-      if ((await findRisk())?.node !== risk?.node) throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+      const mode = this.#policy.confirm;
+      const rule = presses ? (base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined;
+      const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
+      const before = await focus();
+      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
+      if ((await focus())?.node !== before?.node) {
+        await finishDownload();
+        await network();
+        throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+      }
       await dispatch();
       await this.#settle(10_000);
       await this.#leaveIfBlocked();
@@ -642,7 +649,10 @@ export class Page {
           (await this.#riskyControl(source.backendNodeId, source.frame)) !== undefined ||
           (await this.#riskyControl(target.backendNodeId, target.frame)) !== undefined);
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
-      await this.#confirm(`drag ${source.label} to ${target.label}`, risky);
+      if (await this.#confirm(`drag ${source.label} to ${target.label}`, risky)) {
+        await this.#stillAt(source.backendNodeId, source.ref, source.frame, start);
+        await this.#stillAt(target.backendNodeId, target.ref, target.frame, end);
+      }
       const network = await this.#trackNetwork();
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -1280,24 +1290,30 @@ export class Page {
     return undefined;
   }
 
-  async #riskOfPressing(submitsRiskyForm: string): Promise<{ node: string; on: string } | undefined> {
+  /** The focused element, and what pressing it would do when `submitsRiskyForm` is given and it is risky. */
+  async #focused(submitsRiskyForm?: string): Promise<{ node: string; on?: string } | undefined> {
     const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
+    let found: { node: AXNode; frame?: string } | undefined;
+    // Documents and iframes holding the focus are marked focused too; the innermost one, listed last, has it.
     for (const tree of [{ nodes, frame: undefined }, ...(await this.#frameContents()).values()]) {
       for (const node of tree.nodes) {
-        if (!node.backendDOMNodeId || !node.properties?.some(({ name, value }) => name === "focused" && value.value)) continue;
-        const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
-        const key = nodeKey(tree.frame, node.backendDOMNodeId);
-        if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
-        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
+        if (node.backendDOMNodeId && node.properties?.some(({ name, value }) => name === "focused" && value.value)) found = { node, frame: tree.frame };
       }
     }
-    return undefined;
+    if (!found) return undefined;
+    const { node, frame } = found;
+    const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
+    const key = nodeKey(frame, node.backendDOMNodeId!);
+    if (!submitsRiskyForm) return { node: key };
+    if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
+    if ((await this.#callOn(node.backendDOMNodeId!, frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
+    return { node: key };
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */
-  async #confirm(action: string, risky: boolean): Promise<void> {
+  async #confirm(action: string, risky: boolean): Promise<boolean> {
     const mode = this.#policy.confirm;
-    if (mode === "never" || (mode === "risky" && !risky)) return;
+    if (mode === "never" || (mode === "risky" && !risky)) return false;
     const id = randomUUID();
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     const asked = await this.#loaderId();
@@ -1313,7 +1329,7 @@ export class Page {
         if (decision === "allow") {
           await samePage();
           this.#allowed.push(action);
-          return;
+          return true;
         }
         if (decision === "deny") {
           reason = `the user denied: ${action}`;
@@ -1414,6 +1430,12 @@ export class Page {
     } catch {
       throw new Error(`${ref} is gone or not visible; the page changed, run "open-eyes snapshot" again`);
     }
+  }
+
+  /** Throws if the element left its document or its place while the user was asked: the answer was for it there. */
+  async #stillAt(backendNodeId: number, ref: string, frame: string | undefined, box: Box): Promise<void> {
+    const now = await this.#locate(backendNodeId, ref, frame, { scroll: false });
+    if (Math.abs(now.x - box.x) > 1 || Math.abs(now.y - box.y) > 1) throw new Error(`${ref} moved before the user's answer was used; run "open-eyes snapshot" again`);
   }
 
   /** Whether any part of the box is inside the window. */

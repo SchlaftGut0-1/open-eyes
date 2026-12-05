@@ -17,8 +17,9 @@ All notable changes to open-eyes are documented here. The format follows
 - The usage log no longer keeps passwords or queries that are part of an address.
   `open-eyes usage reset` deletes what earlier versions kept.
 - With `policy confirm always`, `eval` and `drag` ask too.
-- Your answer counts only for the page it was asked on: if the page changes first, the action
-  stops.
+- Your answer counts only for what it was asked about: if the page changes, the element moves
+  or its iframe loads something else, or the keyboard focus moves, the action stops. This also
+  holds with `confirm always`.
 
 ### Added
 
