@@ -225,11 +225,11 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
 
-/** Where `open` goes: the site, or a local file's path, never an address's path or query. */
+/** Where `open` goes: the site, or a local file's name, never an address's path or query. */
 function openLabel(input = ""): string {
   const url = URL.parse(toUrlOrInput(input));
   if (!url) return "open";
-  if (url.protocol === "file:") return `open ${url.href.split(/[?#]/)[0]}`;
+  if (url.protocol === "file:") return `open file:${basename(url.pathname)}`;
   return url.protocol === "http:" || url.protocol === "https:" ? `open ${url.origin}` : `open ${url.protocol}`;
 }
 

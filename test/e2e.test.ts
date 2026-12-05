@@ -1122,7 +1122,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await cliError("open", `${host}/go/https%3A%2F%2Fadmin%3As3cret-pw%40example.com%2F`);
       const usage = await cli("usage");
       assert.doesNotMatch(usage, /s3cret-pw/);
-      assert.match(usage, /^open view-source: /m);
+      assert.match(usage, /^open view-source:\s+\d/m);
       await cli("trace", "start", "Log in to the intranet");
       await cli("open", `http://admin:s3cret-pw@${host}/admin`);
       const id = (await cli("trace", "stop", "done")).match(/stopped trace ([\w-]+)/)![1];
