@@ -152,7 +152,7 @@ function readShowTokens(saved: { showTokens?: boolean }): boolean | undefined {
   try {
     return JSON.parse(readFileSync(tokensFile, "utf8")).show === true || undefined;
   } catch {
-    return saved.showTokens; // Kept in state.json before 1.0.0.
+    return saved.showTokens; // Kept in state.json before 0.7.0.
   }
 }
 
