@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -187,9 +187,32 @@ export function saveState(state: State): void {
   mkdirSync(spaceDir(), { recursive: true, mode: 0o700 });
   writeWhole(windowFile(space()), () => window);
   const mine: Shared = { port, daemonPid, showTokens };
-  const disk = readState(stateFile);
-  const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
-  if (!changed.length) return;
-  // Keeps the other fields as they are now (also a window from before 0.7.0).
-  writeWhole(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
+  locked(stateFile, () => {
+    const disk = readState(stateFile);
+    const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
+    if (!changed.length) return;
+    // Keeps the other fields as they are now (also a window from before 0.7.0).
+    writeWhole(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
+  });
+}
+
+/** Runs `update` while no other command updates `file`; a lock older than 2 s was left by a command that died. */
+function locked(file: string, update: () => void): void {
+  const lock = `${file}.lock`;
+  for (;;) {
+    try {
+      closeSync(openSync(lock, "wx", 0o600));
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+      if (since !== undefined && Date.now() - since > 2000) rmSync(lock, { force: true });
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+  try {
+    update();
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
