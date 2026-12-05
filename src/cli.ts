@@ -18,7 +18,7 @@ import {
   openPages,
 } from "./browser.ts";
 import { need, takeFlag, takeNumber, takeOption, takeTarget, takeTimeout } from "./args.ts";
-import { audit, readAudit } from "./audit.ts";
+import { audit, readAudit, withoutSecrets } from "./audit.ts";
 import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
@@ -229,7 +229,7 @@ let commandWords: string[] = [];
 function openLabel(input = ""): string {
   const url = URL.parse(toUrlOrInput(input));
   if (!url) return "open";
-  return ["http:", "https:", "file:"].includes(url.protocol) ? `open ${url.protocol}//${url.host}${url.pathname}` : `open ${url.protocol}`;
+  return ["http:", "https:", "file:"].includes(url.protocol) ? `open ${withoutSecrets(`${url.protocol}//${url.host}${url.pathname}`)}` : `open ${url.protocol}`;
 }
 
 function toUrlOrInput(input: string): string {

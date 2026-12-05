@@ -1118,7 +1118,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
       await cliError("open", `${host}/admin?token=s3cret-pw`);
       await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});
-      assert.doesNotMatch(await cli("usage"), /s3cret-pw/);
+      await cliError("open", `${host}/go/https://admin:s3cret-pw@example.com/`);
+      const usage = await cli("usage");
+      assert.doesNotMatch(usage, /s3cret-pw/);
+      assert.match(usage, /^open view-source: /m);
       await cli("trace", "start", "Log in to the intranet");
       await cli("open", `http://admin:s3cret-pw@${host}/admin`);
       const id = (await cli("trace", "stop", "done")).match(/stopped trace ([\w-]+)/)![1];
