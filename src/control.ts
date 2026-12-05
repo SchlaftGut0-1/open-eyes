@@ -38,7 +38,11 @@ export function browserControl(
       await draw({ type: "show" }, owner);
       return owner;
     },
-    poll: () => call("owner"),
+    async poll() {
+      const owner = await call("owner");
+      if (owner === "agent") await draw({ type: "show" }, owner);
+      return owner;
+    },
     owner: () => call("owner"),
   };
 }

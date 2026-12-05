@@ -28,14 +28,16 @@ test("in open-eyes Browser the browser says who is in control, not the overlay",
 });
 
 test("the agent can give control away but never take it back", async () => {
-  const { control, sent } = browser("agent");
+  const { control, sent, drawn } = browser("agent");
   assert.equal(await control.handoff("Solve the captcha"), "user");
   assert.equal(await control.handoff(undefined), "agent");
+  drawn.length = 0;
   assert.equal(await control.poll("Solve the captcha"), "agent");
   assert.deepEqual(
     sent.map(([method]) => method),
     ["OpenEyes.handoff", "OpenEyes.owner", "OpenEyes.owner"],
   );
+  assert.deepEqual(drawn, [[{ type: "show" }, "agent"]], "the overlay shows the agent back in control");
   assert.deepEqual(sent[0][1], { targetId: "T1", message: "Solve the captcha" });
 });
 
