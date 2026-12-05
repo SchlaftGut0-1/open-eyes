@@ -168,7 +168,7 @@ export function findBrowser(): string | undefined {
 export async function browserVersion(port: number): Promise<BrowserVersion | undefined> {
   let version: BrowserVersion;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) return undefined;
     version = (await response.json()) as BrowserVersion;
   } catch {
