@@ -465,7 +465,9 @@ export class Page {
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
         const submits = (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
-        await this.#confirm(submits ? `${verb} ${label}, which submits a form` : `${verb} ${label}`, submits || (await this.#pressesRiskyControl(backendNodeId, frame)));
+        const control = await this.#riskyControl(backendNodeId, frame);
+        const on = control && control !== label ? ` on ${control}` : "";
+        await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
       }
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
@@ -637,8 +639,8 @@ export class Page {
       const risky =
         this.#policy.confirm === "risky" &&
         ((await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true ||
-          (await this.#pressesRiskyControl(source.backendNodeId, source.frame)) ||
-          (await this.#pressesRiskyControl(target.backendNodeId, target.frame)));
+          (await this.#riskyControl(source.backendNodeId, source.frame)) !== undefined ||
+          (await this.#riskyControl(target.backendNodeId, target.frame)) !== undefined);
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
       await this.#confirm(`drag ${source.label} to ${target.label}`, risky);
       const network = await this.#trackNetwork();
@@ -1265,15 +1267,17 @@ export class Page {
   }
 
   /** A click on an icon or text presses the button or link around it. */
-  async #pressesRiskyControl(backendNodeId: number, frame?: string): Promise<boolean> {
+  async #riskyControl(backendNodeId: number, frame?: string): Promise<string | undefined> {
+    if (this.#policy.confirm !== "risky") return undefined;
     const { nodes } = await this.#sendIn<{ nodes: AXNode[] }>(frame, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
     let node = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
     while (node) {
-      if (isRiskyClick(`${node.role?.value} "${node.name?.value ?? ""}"`)) return true;
+      const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
+      if (isRiskyClick(label)) return label;
       const { parentId } = node;
       node = nodes.find((n) => n.nodeId === parentId);
     }
-    return false;
+    return undefined;
   }
 
   async #riskOfPressing(submitsRiskyForm: string): Promise<string> {
@@ -1283,7 +1287,7 @@ export class Page {
         if (!node.backendDOMNodeId || !node.properties?.some(({ name, value }) => name === "focused" && value.value)) continue;
         const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
         if (isRiskyClick(label)) return ` on ${label}`;
-        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return ", which submits a form";
+        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return ` on ${label}, which submits a form`;
       }
     }
     return "";

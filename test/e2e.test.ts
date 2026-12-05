@@ -890,7 +890,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       const pressing = cliErrorWith(ask, "press", "Enter");
       await human.click("deny");
-      assert.match(await pressing, /the user denied: press Enter, which submits a form/);
+      assert.match(await pressing, /the user denied: press Enter on .*, which submits a form/);
     } finally {
       human.close();
     }
@@ -936,7 +936,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await cli("eval", "document.querySelector('iframe').contentDocument.querySelector('button').focus()");
       const submitting = cliErrorWith(ask, "press", "Space");
       await human.click("deny");
-      assert.match(await submitting, /the user denied: press Space, which submits a form/);
+      assert.match(await submitting, /the user denied: press Space on button "Log in", which submits a form/);
 
       // A field named like a form method must not switch the check off.
       await cli("eval", `document.body.innerHTML = '<form><input id=f><input type=hidden name=querySelector><button>Continue</button></form>', f.focus()`);
@@ -955,7 +955,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       for (const command of [["click", logo], ["drag", logo, logo]]) {
         const pressing = cliErrorWith(ask, ...command);
         await human.click("deny");
-        assert.match(await pressing, /the user denied/);
+        assert.match(await pressing, command[0] === "click" ? /the user denied: click image "Logo" on button "Delete"/ : /the user denied: drag image "Logo"/);
       }
       await cli("eval", `document.body.innerHTML = '<button>Buy</button><button id=other>Delete</button>', document.querySelector("button").focus()`);
       const moved = cliErrorWith(ask, "press", "Space");
