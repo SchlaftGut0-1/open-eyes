@@ -6,6 +6,8 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-05
+
 ### Security
 
 - Pressing a risky button with Enter or Space, or by dragging it, waits for your Allow or
@@ -25,7 +27,7 @@ All notable changes to open-eyes are documented here. The format follows
 
 - Install from npm with `npm install -g open-eyes`. Releases are published there from
   GitHub Actions with signed provenance (#25, #79).
-- open-eyes Browser built on Chromium, in `packages/browser`: Chromium 156 with
+- A preview of open-eyes Browser, built on Chromium, in `packages/browser`: Chromium 156 with
   ungoogled-chromium's patches and our own on top, built on Linux
   with `packages/browser/scripts/build.sh`. It is named open-eyes Browser, with the eye
   icon, in its window, pages and text in every language, and keeps its profile, policies
@@ -381,7 +383,8 @@ cost 11,423 tokens now costs 5,121.
   `eval`, multi-step `run` scripts, a live overlay showing each action, and an agent
   skill.
 
-[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.4.1...v0.4.2

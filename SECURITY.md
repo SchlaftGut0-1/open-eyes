@@ -13,7 +13,7 @@ acknowledge reports within 7 days and will keep you updated until a fix ships.
 
 ## Supported versions
 
-open-eyes is pre-1.0. Only the latest release on `main` receives security fixes.
+Only the latest release on `main` receives security fixes.
 
 ## Verifying a release
 
