@@ -56,6 +56,21 @@ test("a command reads the whole state while another one writes it", async () => 
   assert.deepEqual(await exit, [0, null]);
 });
 
+test("commands in two spaces saving the shared state at once keep both changes", async () => {
+  const url = new URL("../src/state.ts", import.meta.url).href;
+  const loop = (space: string, field: string) =>
+    spawn(process.execPath, ["--input-type=module", "-e", `const { loadState, saveState } = await import(${JSON.stringify(url)}); for (let i = 1; i <= 300; i++) saveState({ ...loadState(), ${field} });`], {
+      env: { ...process.env, OPEN_EYES_SPACE: space },
+      stdio: "inherit",
+    });
+  for (let round = 0; round < 10; round++) {
+    const writers = [loop("a", "daemonPid: 1000 + i"), loop("b", `showTokens: i % 2 === ${round % 2} || undefined`)];
+    assert.deepEqual(await Promise.all(writers.map((writer) => once(writer, "exit"))), [[0, null], [0, null]]);
+    const { daemonPid, showTokens } = loadState();
+    assert.deepEqual({ daemonPid, showTokens }, { daemonPid: 1300, showTokens: round % 2 === 0 || undefined }, `round ${round}`);
+  }
+});
+
 test("a closed space is forgotten while its watcher deletes its own files", async () => {
   for (let round = 0; round < 5; round++) {
     const dir = spaceDir("gone");
