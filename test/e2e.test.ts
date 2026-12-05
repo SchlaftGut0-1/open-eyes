@@ -565,6 +565,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.equal(await cli("dialog"), "no dialog is open");
     assert.match(await cliError("dialog", "accept"), /no dialog is open/);
     assert.match(await cliError("dialog", "dismiss", "text"), /dismiss takes no text/);
+
+    // close stays the way out of a window a dialog holds.
+    await cli("click", refOf(snapshot, "button Alert"));
+    assert.match(await cli("close"), /closed the agent window/);
   });
 
   test("a risky confirm needs the user's own answer", async () => {
