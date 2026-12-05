@@ -67,7 +67,7 @@ export function loadPolicy(): Policy {
     policy = parsePolicy(JSON.parse(readFileSync(policyFile, "utf8")));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error(`your open-eyes policy cannot be read, so nothing is allowed: ${(error as Error).message}. Ask the user to fix or delete ${policyFile}`);
+      throw new Error(`your open-eyes policy cannot be read, so nothing is allowed: ${(error as Error).message}. Ask the user to fix ${policyFile}; without that file, every site is allowed`);
     }
     policy = parsePolicy({});
   }

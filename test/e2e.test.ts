@@ -950,6 +950,13 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       const clicking = cliErrorWith(ask, "click", refOf(await cli("snapshot", "--full"), "image Next"));
       await human.click("deny");
       assert.match(await clicking, /the user denied: click image "Next", which submits a form/);
+      await cli("eval", `document.body.innerHTML = '<button aria-label="Delete"><span><img alt="Logo" width=20 height=20></span></button>', 1`);
+      const logo = refOf(await cli("snapshot", "--full"), "image Logo");
+      for (const command of [["click", logo], ["drag", logo, logo]]) {
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, /the user denied/);
+      }
       await cli("eval", `document.body.innerHTML = '<button>Buy</button><button id=other>Delete</button>', document.querySelector("button").focus()`);
       const moved = cliErrorWith(ask, "press", "Space");
       await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");

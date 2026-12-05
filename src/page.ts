@@ -465,7 +465,7 @@ export class Page {
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
         const submits = (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
-        await this.#confirm(submits ? `${verb} ${label}, which submits a form` : `${verb} ${label}`, submits || isRiskyClick(label));
+        await this.#confirm(submits ? `${verb} ${label}, which submits a form` : `${verb} ${label}`, submits || (await this.#pressesRiskyControl(backendNodeId, frame)));
       }
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
@@ -557,7 +557,7 @@ export class Page {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
       const presses = ["Enter", "Space", " "].includes(base);
-      const findRisk = async () => (presses ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "");
+      const findRisk = async () => (presses && this.#policy.confirm === "risky" ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "");
       const risk = await findRisk();
       await this.#confirm(`press ${key}${risk}`, risk !== "");
       if ((await findRisk()) !== risk) throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
@@ -634,9 +634,13 @@ export class Page {
       const start = await this.#locate(source.backendNodeId, source.ref, source.frame, { scroll: false });
       const a = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
       const b = { x: end.x + end.width / 2, y: end.y + end.height / 2 };
-      const submits = (await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+      const risky =
+        this.#policy.confirm === "risky" &&
+        ((await this.#callOn(source.backendNodeId, source.frame, CLICK_SUBMITS_RISKY_FORM)) === true ||
+          (await this.#pressesRiskyControl(source.backendNodeId, source.frame)) ||
+          (await this.#pressesRiskyControl(target.backendNodeId, target.frame)));
       await this.#announce({ label: `drag ${source.label} to ${target.label}`, ...a, busy: true });
-      await this.#confirm(`drag ${source.label} to ${target.label}`, submits || isRiskyClick(source.label) || isRiskyClick(target.label));
+      await this.#confirm(`drag ${source.label} to ${target.label}`, risky);
       const network = await this.#trackNetwork();
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -1258,6 +1262,18 @@ export class Page {
     await this.#send("Page.navigate", { url: "about:blank" });
     this.#state.refs = {};
     throw new PolicyError("blocked", `the page went to ${url}, but ${reason}; open-eyes left it`);
+  }
+
+  /** A click on an icon or text presses the button or link around it. */
+  async #pressesRiskyControl(backendNodeId: number, frame?: string): Promise<boolean> {
+    const { nodes } = await this.#sendIn<{ nodes: AXNode[] }>(frame, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
+    let node = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
+    while (node) {
+      if (isRiskyClick(`${node.role?.value} "${node.name?.value ?? ""}"`)) return true;
+      const { parentId } = node;
+      node = nodes.find((n) => n.nodeId === parentId);
+    }
+    return false;
   }
 
   async #riskOfPressing(submitsRiskyForm: string): Promise<string> {
