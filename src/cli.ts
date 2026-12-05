@@ -228,7 +228,8 @@ let commandWords: string[] = [];
 /** Where `open` goes, without the user name, password, query or fragment it may carry. */
 function openLabel(input = ""): string {
   const url = URL.parse(toUrlOrInput(input));
-  return url ? `open ${url.protocol}//${url.host}${url.pathname}` : "open";
+  if (!url) return "open";
+  return url.host ? `open ${url.protocol}//${url.host}${url.pathname}` : `open ${url.protocol}`;
 }
 
 function toUrlOrInput(input: string): string {
@@ -387,7 +388,7 @@ async function main(argv: string[]): Promise<void> {
       return withDialog(`dialog ${action}`, async () => {
         // The overlay cannot ask while a dialog is open, but the user can answer it on screen.
         const open = openDialog(loadState().targetId);
-        const confirm = action === "accept" ? loadPolicy().confirm : "never";
+        const { confirm } = loadPolicy();
         if (action === "accept" && open && open.type !== "alert" && (confirm === "always" || (confirm === "risky" && hasRiskyWords(open.message)))) {
           const reason = `the ${open.type} ${JSON.stringify(open.message)} needs the user's own answer: ask them to answer it in the agent window, then take a new snapshot`;
           audit({ action: "dialog", target: `accept ${open.type} ${JSON.stringify(open.message)}`, outcome: "denied", detail: reason });
