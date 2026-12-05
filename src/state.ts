@@ -13,7 +13,7 @@ const SPACE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 export function space(): string {
   const name = process.env.OPEN_EYES_SPACE || "default";
   if (!SPACE_NAME.test(name)) throw new Error(`a space name is up to 32 letters, digits, "-" or "_", got "${name}"`);
-  return name;
+  return name.toLowerCase(); // macOS and Windows file names ignore case, so the name must too.
 }
 
 /** Where a space keeps its own files; the default space keeps them where they were before spaces. */

@@ -49,6 +49,8 @@ All notable changes to open-eyes are documented here. The format follows
 
 ### Fixed
 
+- A space name means the same space in any case: `--space Work` and `--space work` are one
+  space, as they already were on macOS and Windows for files but not for sockets (#254).
 - Two commands in different spaces saving at the same moment no longer lose one's change
   to the shared browser connection: each shared setting has its own file (#248, #252).
 - `launch` keeps to a browser already running on the port instead of opening open-eyes
