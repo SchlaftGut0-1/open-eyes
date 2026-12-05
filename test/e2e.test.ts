@@ -1018,7 +1018,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await human.evaluate(`a.src = "http://127.0.0.1:${port}/keep"`);
       await until(() => cli("snapshot", "--full").then((page) => page.includes("button Keep")), "the new iframe");
       await human.click("allow");
-      assert.match(await clicking, /is gone|moved before the user's answer/);
+      assert.match(await clicking, /moved or is gone before the user's answer/);
 
       await cli("open", `http://localhost:${port}/`);
       const [one] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));

@@ -567,9 +567,10 @@ export class Page {
       await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
-      if ((await focus())?.node !== before?.node) {
-        await finishDownload();
-        await network();
+      const moved = await focus().then((now) => now?.node !== before?.node, () => true);
+      if (moved) {
+        await finishDownload().catch(() => {});
+        await network().catch(() => {});
         throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
       }
       await dispatch();
@@ -1434,8 +1435,11 @@ export class Page {
 
   /** Throws if the element left its document or its place while the user was asked: the answer was for it there. */
   async #stillAt(backendNodeId: number, ref: string, frame: string | undefined, box: Box): Promise<void> {
-    const now = await this.#locate(backendNodeId, ref, frame, { scroll: false });
-    if (Math.abs(now.x - box.x) > 1 || Math.abs(now.y - box.y) > 1) throw new Error(`${ref} moved before the user's answer was used; run "open-eyes snapshot" again`);
+    const now = await this.#locate(backendNodeId, ref, frame, { scroll: false }).catch(() => undefined);
+    const keys = ["x", "y", "width", "height"] as const;
+    if (now && keys.every((k) => Math.abs(now[k] - box[k]) <= 1)) return;
+    await this.#overlay({ type: "idle" });
+    throw new Error(`${ref} moved or is gone before the user's answer was used; run "open-eyes snapshot" again`);
   }
 
   /** Whether any part of the box is inside the window. */
