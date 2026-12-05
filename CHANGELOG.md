@@ -8,8 +8,9 @@ All notable changes to open-eyes are documented here. The format follows
 
 ### Security
 
-- While you have control of the agent window, `eval` and `close` stop and say so, like every
-  other action. Before, `eval` ran its JavaScript and `close` closed the window (#256).
+- While you have control of the agent window, `eval` stops and says so, like every other
+  action, and so does `close` when it can read who is in control. When it cannot (a dialog
+  or a page that does not answer), `close` still closes the window, as the way out (#256).
 - Pressing a risky button with Enter or Space, or by dragging it, waits for your Allow or
   Deny like a click. Before, the keyboard was a way around the question.
 - A blocked site stays blocked when its address is written with a final dot
