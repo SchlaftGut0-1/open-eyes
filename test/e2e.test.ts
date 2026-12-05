@@ -207,7 +207,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       await human.click("take");
       assert.match(await cliError("click", send), /taken control/);
+      assert.match(await cliError("eval", "document.title = 'changed'"), /taken control/);
+      assert.match(await cliError("close"), /taken control/);
       assert.match(await cli("status"), /in control: the user/);
+      assert.notEqual(await human.evaluate("document.title"), "changed");
 
       const waiting = cli("wait", "--timeout", "20");
       await sleep(1000);

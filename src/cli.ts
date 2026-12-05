@@ -23,7 +23,7 @@ import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
-import { toUrl, type Page } from "./page.ts";
+import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
@@ -405,6 +405,14 @@ async function main(argv: string[]): Promise<void> {
     }
     case "close": {
       const state = loadState();
+      if (state.targetId && (await openPages(state).catch(() => new Map())).has(state.targetId)) {
+        const { cdp, page } = await connectPage(state);
+        try {
+          if ((await page.owner()) === "user") throw new Error(USER_IN_CONTROL);
+        } finally {
+          cdp.close();
+        }
+      }
       const closed = await closeAgentWindow(state);
       saveState(state);
       if (space() !== "default") forgetSpace(space());
