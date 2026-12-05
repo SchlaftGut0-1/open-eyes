@@ -251,7 +251,8 @@ async function main(argv: string[]): Promise<void> {
     case "launch": {
       const state = loadState();
       const headless = args.includes("--headless");
-      if (!headless && !process.env.OPEN_EYES_BROWSER) {
+      // Commands go to a browser already on the port before open-eyes Browser, so launch must too.
+      if (!headless && !process.env.OPEN_EYES_BROWSER && !(await browserVersion(state.port))) {
         const app = await launchApp();
         if (app === "running") return print("open-eyes Browser is already running");
         if (app === "launched") return print("launched open-eyes Browser");

@@ -144,16 +144,21 @@ function readState(file: string): ReturnType<typeof parseState> {
 const windowFile = (name: string) => join(spaceDir(name), "window.json");
 
 type Shared = { port?: number; daemonPid?: number; showTokens?: boolean };
-const SHARED = ["port", "daemonPid"] as const;
-/** `usage show` keeps its choice apart, so it never races `connect` over state.json. */
-const tokensFile = join(stateDir, "usage-display.json");
+const SHARED = ["port", "daemonPid", "showTokens"] as const;
+/** Each shared field has its own file, so commands in different spaces changing different fields never race. */
+const sharedFile = (key: keyof Shared) => join(stateDir, "shared", `${key}.json`);
 
-function readShowTokens(saved: { showTokens?: boolean }): boolean | undefined {
-  try {
-    return JSON.parse(readFileSync(tokensFile, "utf8")).show === true || undefined;
-  } catch {
-    return saved.showTokens; // Kept in state.json before 0.7.0.
+function readSharedFields(saved: Shared): Shared {
+  const fields: Record<string, unknown> = {};
+  for (const key of SHARED) {
+    try {
+      fields[key] = JSON.parse(readFileSync(sharedFile(key), "utf8")).value;
+    } catch {
+      fields[key] = saved[key]; // Kept in state.json before 0.7.0.
+    }
   }
+  const { port, daemonPid, showTokens } = parseState(fields);
+  return { port, daemonPid, showTokens };
 }
 
 /** The shared part as this command read it, so it writes back only what it changed itself. */
@@ -168,10 +173,10 @@ export function loadState(name = space()): State {
   if (process.env.OPEN_EYES_PORT && !parsePort(process.env.OPEN_EYES_PORT)) {
     throw new Error(`OPEN_EYES_PORT must be a port number, got "${process.env.OPEN_EYES_PORT}"`);
   }
-  const showTokens = readShowTokens(saved);
-  if (name === space()) readShared = { port: saved.port, daemonPid: saved.daemonPid, showTokens };
-  const port = parsePort(process.env.OPEN_EYES_PORT) ?? saved.port ?? 9222;
-  return { port, daemonPid: saved.daemonPid, showTokens, targetId, refs, refsLoaderId, nextRef, owner };
+  const shared = readSharedFields(saved);
+  if (name === space()) readShared = shared;
+  const port = parsePort(process.env.OPEN_EYES_PORT) ?? shared.port ?? 9222;
+  return { port, daemonPid: shared.daemonPid, showTokens: shared.showTokens, targetId, refs, refsLoaderId, nextRef, owner };
 }
 
 /** Writes whole or not at all: a command reading at the same time never sees half a file. */
@@ -189,19 +194,13 @@ export function writeWhole(file: string, data: () => object): void {
   }
 }
 
-/**
- * Saves the agent window to the space's own file, and the shared browser connection only
- * when it changed, so commands in different spaces never overwrite each other.
- */
+/** Saves the agent window to the space's own file, and only the shared fields this command changed. */
 export function saveState(state: State): void {
   const { port, daemonPid, showTokens, ...window } = state;
   mkdirSync(spaceDir(), { recursive: true, mode: 0o700 });
   writeWhole(windowFile(space()), () => window);
-  const mine: Shared = { port, daemonPid };
-  if (showTokens !== readShared?.showTokens) writeWhole(tokensFile, () => ({ show: showTokens === true }));
-  const disk = readState(stateFile);
-  const changed = SHARED.filter((key) => mine[key] !== readShared?.[key] && mine[key] !== disk[key]);
-  if (!changed.length) return;
-  // Keeps the other fields as they are now (also a window from before 0.7.0).
-  writeWhole(stateFile, () => ({ ...readState(stateFile), ...Object.fromEntries(changed.map((key) => [key, mine[key]])) }));
+  const mine: Shared = { port, daemonPid, showTokens };
+  const changed = SHARED.filter((key) => mine[key] !== readShared?.[key]);
+  if (changed.length) mkdirSync(join(stateDir, "shared"), { recursive: true, mode: 0o700 });
+  for (const key of changed) writeWhole(sharedFile(key), () => ({ value: mine[key] ?? null }));
 }
