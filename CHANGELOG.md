@@ -6,6 +6,21 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Pressing a risky button with Enter or Space, or by dragging it, waits for your Allow or
+  Deny like a click. Before, the keyboard was a way around the question.
+- A blocked site stays blocked when its address is written with a final dot
+  (`https://example.com./`) or behind `view-source:` or `blob:`.
+- A policy file that is damaged or has a bad entry now allows nothing and says so. Before,
+  it was ignored, which allowed every site.
+- The usage log no longer keeps passwords or queries that are part of an address.
+  `open-eyes usage reset` deletes what earlier versions kept.
+- With `policy confirm always`, `eval` and `drag` ask too.
+- Your answer counts only for what it was asked about: if the page changes, the element moves
+  or its iframe loads something else, or the keyboard focus moves, the action stops. This also
+  holds with `confirm always`.
+
 ### Added
 
 - Install from npm with `npm install -g open-eyes`. Releases are published there from

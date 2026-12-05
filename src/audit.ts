@@ -24,7 +24,7 @@ export type AuditEntry = {
 export function withoutSecrets(text: string): string {
   return (
     text
-      .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]*@/gi, "$1")
+      .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>]*@/gi, "$1")
       // Lazy, so punctuation that ends a sentence (as in "changed to <url>; run ...") stays.
       .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]*)[?#][^\s"'<>]*?(?=[;,.)]*(?:[\s"'<>]|$))/gi, "$1")
   );

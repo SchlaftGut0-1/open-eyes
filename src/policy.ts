@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { writeWhole } from "./state.ts";
 
 // Guardrails against prompt injection: pages can hide instructions that steer the agent.
 // They limit where the agent may go and make it ask the user before risky actions. They
@@ -44,32 +45,32 @@ export function normalizeSite(input: string): string {
 }
 
 export function parsePolicy(raw: unknown): Policy {
-  const saved = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const sites = (value: unknown) =>
-    Array.isArray(value)
-      ? value.flatMap((site) => {
-          try {
-            return typeof site === "string" ? [normalizeSite(site)] : [];
-          } catch {
-            return [];
-          }
-        })
-      : [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("it is not a JSON object");
+  const saved = raw as Record<string, unknown>;
+  const sites = (name: "allow" | "block"): string[] => {
+    const value = saved[name] === undefined ? [] : saved[name];
+    if (!Array.isArray(value) || value.some((site) => typeof site !== "string")) throw new Error(`"${name}" is not a list of sites`);
+    return value.map(normalizeSite);
+  };
+  const confirm = (saved.confirm === undefined ? "risky" : saved.confirm) as ConfirmMode;
+  if (!CONFIRM_MODES.includes(confirm)) throw new Error(`"confirm" is not one of ${CONFIRM_MODES.join(", ")}`);
   return {
-    allow: sites(saved.allow),
-    block: sites(saved.block),
-    confirm: CONFIRM_MODES.includes(saved.confirm as ConfirmMode) ? (saved.confirm as ConfirmMode) : "risky",
+    allow: sites("allow"),
+    block: sites("block"),
+    confirm,
   };
 }
 
 export function loadPolicy(): Policy {
-  let raw: unknown;
+  let policy: Policy;
   try {
-    raw = JSON.parse(readFileSync(policyFile, "utf8"));
-  } catch {
-    // No policy yet: defaults.
+    policy = parsePolicy(JSON.parse(readFileSync(policyFile, "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(`your open-eyes policy cannot be read, so nothing is allowed: ${(error as Error).message}. Ask the user to fix ${policyFile}; without that file, every site is allowed`);
+    }
+    policy = parsePolicy({});
   }
-  const policy = parsePolicy(raw);
   const override = process.env.OPEN_EYES_CONFIRM as ConfirmMode | undefined;
   if (override && CONFIRM_MODES.includes(override)) policy.confirm = override;
   return policy;
@@ -77,7 +78,7 @@ export function loadPolicy(): Policy {
 
 export function savePolicy(policy: Policy): void {
   mkdirSync(dirname(policyFile), { recursive: true, mode: 0o700 });
-  writeFileSync(policyFile, JSON.stringify(policy, null, 2), { mode: 0o600 });
+  writeWhole(policyFile, () => policy);
 }
 
 // The browser's own pages: a page's hidden instructions must never steer the agent there.
@@ -89,9 +90,12 @@ const covers = (site: string, host: string) => host === site || host.endsWith(`.
 export function blockedReason(policy: Policy, url: string): string | undefined {
   const parsed = URL.parse(url);
   if (!parsed) return `"${url}" is not a valid URL`;
+  const inner = /^(?:view-source|blob|filesystem):(.+)/.exec(parsed.href)?.[1];
+  const innerReason = inner && URL.parse(inner) && blockedReason(policy, inner);
+  if (innerReason) return innerReason;
   if (parsed.href === "about:blank") return undefined;
   if (INTERNAL.has(parsed.protocol)) return `${parsed.protocol} pages are the browser's own (settings, saved passwords, extensions); open-eyes never opens them`;
-  const host = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname : undefined;
+  const host = parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname.replace(/\.$/, "") : undefined;
   if (host && policy.block.some((site) => covers(site, host))) return `${host} is blocked by your open-eyes policy`;
   if (policy.allow.length && !(host && policy.allow.some((site) => covers(site, host)))) {
     return `${host ?? `this ${parsed.protocol} page`} is not in your open-eyes allow list`;
@@ -109,7 +113,7 @@ const RISKY_WORDS =
  */
 export function isRiskyClick(label: string): boolean {
   const [role, ...name] = label.split(" ");
-  return ["button", "menuitem", "link"].includes(role) && hasRiskyWords(name.join(" "));
+  return ["button", "menuitem", "link", "image"].includes(role) && hasRiskyWords(name.join(" "));
 }
 
 /** Whether `text` speaks of spending, sending, deleting or publishing. */

@@ -23,7 +23,7 @@ import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
-import type { Page } from "./page.ts";
+import { toUrl, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
@@ -177,10 +177,6 @@ const CONNECT_HELP = `no browser with remote debugging enabled was found.
 In Chrome 144+ (or Chromium, Brave, Edge), type chrome://inspect/#remote-debugging in the
 address bar, turn on remote debugging there, and run "open-eyes connect" again.`;
 
-/**
- * Runs a page command and records what it printed, which is what the agent reads and pays
- * for in tokens. `label` names the command in `open-eyes usage`; it never holds typed text.
- */
 /** Answers the open dialog; counted and traced like the page commands. */
 async function withDialog(label: string, answer: () => Promise<string>): Promise<void> {
   const started = Date.now();
@@ -228,6 +224,22 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
 
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
+
+/** Where `open` goes: the site, or a local file's name, never an address's path or query. */
+function openLabel(input = ""): string {
+  const url = URL.parse(toUrlOrInput(input));
+  if (!url) return "open";
+  if (url.protocol === "file:") return /[:@]/.test(basename(url.pathname)) ? "open file:" : `open file:${basename(url.pathname)}`;
+  return url.protocol === "http:" || url.protocol === "https:" ? `open ${url.origin}` : `open ${url.protocol}`;
+}
+
+function toUrlOrInput(input: string): string {
+  try {
+    return toUrl(input);
+  } catch {
+    return "";
+  }
+}
 
 async function main(argv: string[]): Promise<void> {
   const named = takeOption(argv, "--space");
@@ -402,7 +414,7 @@ async function main(argv: string[]): Promise<void> {
       return print(spaces().map((name) => `${name}: ${pages.get(loadState(name).targetId ?? "") ?? "no window"}`).join("\n"));
     }
     case "open":
-      return withPage(`open ${args[0] ?? ""}`, (page) => page.goto(need(args[0], "open <url>")));
+      return withPage(openLabel(args[0]), (page) => page.goto(need(args[0], "open <url>")));
     case "snapshot": {
       const original = [...args];
       const options = {
@@ -434,7 +446,7 @@ async function main(argv: string[]): Promise<void> {
     case "upload": {
       const [target, label] = takeTarget(args, "upload <@N> <file...>");
       if (!args.length) throw new Error("usage: open-eyes upload <@N> <file...>");
-      return withPage(`upload ${label} ${args.map((f) => f.split("/").pop()).join(" ")}`, (page) => page.upload(target, args));
+      return withPage(`upload ${label} ${args.map((file) => basename(file)).join(" ")}`, (page) => page.upload(target, args));
     }
     case "drag": {
       if (args.length !== 2 || !args.every((arg) => /^@\d+$/.test(arg))) throw new Error("usage: open-eyes drag <@N> <@M>");

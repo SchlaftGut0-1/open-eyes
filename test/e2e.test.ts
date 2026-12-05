@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { once } from "node:events";
@@ -890,7 +890,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       const pressing = cliErrorWith(ask, "press", "Enter");
       await human.click("deny");
-      assert.match(await pressing, /the user denied: press Enter, which submits a form/);
+      assert.match(await pressing, /the user denied: press Enter on .*, which submits a form/);
     } finally {
       human.close();
     }
@@ -910,6 +910,140 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     } finally {
       human.close();
     }
+  });
+
+  test("pressing a risky button with the keyboard, or dragging it, asks like a click", async () => {
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    await cli("open", fixture("links.html"));
+    const buy = refOf(await cli("snapshot"), "button Buy");
+    const human = await humanAt();
+    try {
+      for (const [command, denied] of [
+        [["press", "Space"], /the user denied: press Space on button "Buy"/],
+        [["press", "Enter"], /the user denied: press Enter on button "Buy"/],
+        [["drag", buy, buy], /the user denied: drag button "Buy"/],
+      ] as const) {
+        await cli("eval", "document.querySelector('button').focus()");
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, denied);
+      }
+      assert.equal(await cli("eval", "document.title"), "Links");
+
+      const form = "<form><input type=password><button>Log in</button></form>";
+      await cli("eval", `document.body.innerHTML = '<iframe srcdoc="${form}"></iframe>', 1`);
+      await sleep(300);
+      await cli("eval", "document.querySelector('iframe').contentDocument.querySelector('button').focus()");
+      const submitting = cliErrorWith(ask, "press", "Space");
+      await human.click("deny");
+      assert.match(await submitting, /the user denied: press Space on button "Log in", which submits a form/);
+
+      // A field named like a form method must not switch the check off.
+      await cli("eval", `document.body.innerHTML = '<form><input id=f><input type=hidden name=querySelector><button>Continue</button></form>', f.focus()`);
+      assert.match(await cliErrorWith(ask, "press", "Enter"), /could not check the element/);
+      await cli("eval", `document.body.innerHTML = '<form><input><button type=submit>Continue</button></form>', 1`);
+      const submit = refOf(await cli("snapshot"), "button Continue");
+      const dragging = cliErrorWith(ask, "drag", submit, submit);
+      await human.click("deny");
+      assert.match(await dragging, /the user denied: drag button "Continue"/);
+      await cli("eval", `document.body.innerHTML = '<form method=post onsubmit="document.title = 1"><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
+      const next = refOf(await cli("snapshot", "--full"), "image Next");
+      for (const command of [["click", next], ["drag", next, next]]) {
+        const submitting = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await submitting, new RegExp(`the user denied: ${command[0]} image "Next"`));
+      }
+      assert.equal(await cli("eval", "document.title"), "Links", "Deny keeps the form from being submitted");
+      await cli("eval", `document.body.innerHTML = '<button aria-label="Delete"><span><img alt="Logo" width=20 height=20></span></button>', 1`);
+      const logo = refOf(await cli("snapshot", "--full"), "image Logo");
+      for (const command of [["click", logo], ["drag", logo, logo]]) {
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, command[0] === "click" ? /the user denied: click image "Logo" on button "Delete"/ : /the user denied: drag image "Logo"/);
+      }
+      for (const [key, html] of [
+        ["Space", "<button>Buy</button><button id=other>Buy</button>"],
+        ["Enter", '<form><input aria-label="First"></form><form><input id=other aria-label="Second"></form>'],
+      ]) {
+        await cli("eval", `document.body.innerHTML = ${JSON.stringify(html)}, document.querySelector("button, input").focus()`);
+        const moved = cliErrorWith(ask, "press", key);
+        await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+        await human.evaluate("other.focus()");
+        await human.click("allow");
+        assert.match(await moved, /the keyboard focus moved/);
+      }
+      await human.click("take");
+      assert.match(await cli("status"), /in control: the user/);
+      await human.click("back");
+    } finally {
+      human.close();
+    }
+  });
+
+  test("an answer counts only for the page it was asked on", async () => {
+    await cli("open", fixture("links.html"));
+    const human = await humanAt();
+    try {
+      const buying = cliErrorWith({ OPEN_EYES_CONFIRM: "risky" }, "click", refOf(await cli("snapshot"), "button Buy"));
+      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+      await human.navigate(fixture("second.html"));
+      assert.match(await buying, /the page changed before the user answered/);
+    } finally {
+      human.close();
+    }
+  });
+
+  test("an answer counts only for the iframe and the element it was asked about", async () => {
+    // localhost and 127.0.0.1 are different sites, so both iframes run in their own process.
+    const server = createServer((request, response) => {
+      const port = (server.address() as { port: number }).port;
+      const pages: Record<string, string> = {
+        "/": `<iframe id=a src="http://127.0.0.1:${port}/buy"></iframe><iframe id=b src="http://127.0.0.1:${port}/buy"></iframe>`,
+        "/buy": `<button style="width: 120px; height: 40px">Delete</button>`,
+        "/keep": `<button style="width: 120px; height: 40px">Keep</button>`,
+      };
+      response.setHeader("content-type", "text/html");
+      response.end(pages[request.url ?? ""] ?? "");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    const human = await humanAt();
+    const question = () => until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+    try {
+      await cli("open", `http://localhost:${port}/`);
+      const [first] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      const clicking = cliErrorWith(ask, "click", first.trim().split(" ").pop()!);
+      await question();
+      await human.evaluate(`a.src = "http://127.0.0.1:${port}/keep"`);
+      await until(() => cli("snapshot", "--full").then((page) => page.includes("button Keep")), "the new iframe");
+      await human.click("allow");
+      assert.match(await clicking, /moved or is gone before the user's answer/);
+
+      await cli("open", `http://localhost:${port}/`);
+      const [one] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+      for (const mode of ["risky", "always"]) {
+        await human.evaluate("a.focus()");
+        await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+        const pressing = cliErrorWith({ OPEN_EYES_CONFIRM: mode }, "press", "Space");
+        await question();
+        const { x, y } = await human.evaluate("(({ x, y }) => ({ x: x + 20, y: y + 20 }))(b.getBoundingClientRect())");
+        for (const type of ["mousePressed", "mouseReleased"]) await human.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        await human.click("allow");
+        assert.match(await pressing, /the keyboard focus moved/, mode);
+      }
+    } finally {
+      human.close();
+      server.close();
+    }
+  });
+
+  test("a damaged policy file allows nothing", async () => {
+    const config = { XDG_CONFIG_HOME: join(root, "damaged") };
+    mkdirSync(join(root, "damaged", "open-eyes"), { recursive: true });
+    writeFileSync(join(root, "damaged", "open-eyes", "policy.json"), '{"allow":["example.com"],}');
+    assert.match(await cliErrorWith(config, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
   });
 
   test("clicking a form's submit button asks as Enter does", async () => {
@@ -1028,6 +1162,14 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.equal(await cli("open", `http://admin:s3cret-pw@${host}/admin`), `http://${host}/admin`);
       assert.match(await cli("snapshot"), /heading Inside/);
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
+      await cliError("open", `${host}/admin?token=s3cret-pw`);
+      await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});
+      await cliError("open", `${host}/go/https://admin:s3cret-pw@example.com/`);
+      await cliError("open", `${host}/go/https%3A%2F%2Fadmin%3As3cret-pw%40example.com%2F`);
+      await cli("open", "file:///https://alice:s3cret-pw#word@example.com/").catch(() => {});
+      const usage = await cli("usage");
+      assert.doesNotMatch(usage, /s3cret-pw/);
+      assert.match(usage, /^open view-source:\s+\d/m);
       await cli("trace", "start", "Log in to the intranet");
       await cli("open", `http://admin:s3cret-pw@${host}/admin`);
       const id = (await cli("trace", "stop", "done")).match(/stopped trace ([\w-]+)/)![1];

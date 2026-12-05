@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withoutSecrets } from "./audit.ts";
 import { stateDir } from "./state.ts";
 
 export const usageFile = join(stateDir, "usage.log");
@@ -18,7 +19,7 @@ export type UsageEntry = { time: string; command: string; tokens: number; ms: nu
 
 /** Records what one command printed for the agent to read. */
 export function recordUsage(command: string, output: string, ms: number): UsageEntry {
-  const entry: UsageEntry = { time: new Date().toISOString(), command, tokens: estimateTokens(output), ms };
+  const entry: UsageEntry = { time: new Date().toISOString(), command: withoutSecrets(command), tokens: estimateTokens(output), ms };
   try {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const totals = readTotals(); // Before appending: from an older log, it counts that log once.

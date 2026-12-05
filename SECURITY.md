@@ -33,6 +33,11 @@ signatures.
   protect against pages steering the agent. They are not a sandbox: an agent that is
   itself compromised can edit the policy file. Reports of ways for a *page* to bypass
   them are in scope.
+- The checks that decide whether an action is risky read the page, so a page could fool
+  them. They protect against an agent steered into an action, not against a hostile page,
+  which can already press its own buttons and send its own forms.
+- `open-eyes eval` runs JavaScript the agent wrote, which can press buttons on the page. It
+  asks for approval only with `open-eyes policy confirm always`.
 - open-eyes connects to the browser's remote debugging port on `127.0.0.1`. Anything
   that can reach that port can control the browser; do not expose it to a network.
 - Scripts passed to `open-eyes run` execute with your user's permissions, the same as
