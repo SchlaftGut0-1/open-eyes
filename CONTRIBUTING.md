@@ -59,7 +59,8 @@ CI on Node 22 and 24 and CodeQL passing. Pull requests into `main` must come fro
 ### Releasing (maintainers)
 
 1. From `develop`, create `release/X.Y.Z`. Run `npm version X.Y.Z --no-git-tag-version`,
-   set the same version in `extension/manifest.json`,
+   set the same version in `extension/manifest.json` (without a `-beta.N` or `-rc.N`
+   suffix, which Chrome does not accept),
    and move the `[Unreleased]` notes in `CHANGELOG.md` under a new `[X.Y.Z]` heading.
 2. Open a pull request into `main` and merge it with a merge commit once checks pass.
 3. Tag the merge on `main` and push the tag:

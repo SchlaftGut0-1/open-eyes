@@ -73,7 +73,7 @@ export async function activity(): Promise<Activity> {
 async function agentBrowser(): Promise<string | null> {
   const state = loadState();
   if (state.daemonPid && isAlive(state.daemonPid)) return "your everyday browser";
-  const version = await browserVersion(state.port);
+  const version = await browserVersion(state.port).catch(() => undefined);
   if (version) return `${version.Browser} on port ${state.port}`;
   return (await appEndpoint()) ? "open-eyes Browser" : null;
 }

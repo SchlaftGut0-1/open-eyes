@@ -4,6 +4,8 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +24,8 @@ test("the extension's ID comes from the key in its manifest, as Chrome computes 
 
 test("the extension has the version of the package it ships in", () => {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8")).version, version);
+  // Chrome takes only numbers: a pre-release such as 0.8.0-beta.1 ships as 0.8.0.
+  assert.equal(JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8")).version, version.split("-")[0]);
 });
 
 test("messages are length-prefixed both ways, also split across reads", () => {
@@ -38,7 +41,7 @@ test("messages are length-prefixed both ways, also split across reads", () => {
 
 test("activity shows open-eyes' own log, trimmed to fit one message", async () => {
   mkdirSync(stateDir, { recursive: true });
-  const line = (i: number) => JSON.stringify({ time: new Date(i * 1000).toISOString(), action: "click", target: "x".repeat(100_000), outcome: i % 2 ? "ok" : "denied" });
+  const line = (i: number) => JSON.stringify({ time: new Date(i * 1000).toISOString(), action: "click", target: "x".repeat(1000), outcome: i % 2 ? "ok" : "denied" });
   writeFileSync(join(stateDir, "audit.log"), `${Array.from({ length: 40 }, (_, i) => line(i)).join("\n")}\nnot json\n`);
   writeFileSync(join(stateDir, "usage-totals.json"), JSON.stringify({ tokens: 1234, actions: 7 }));
   const reply = await activity();
@@ -49,6 +52,27 @@ test("activity shows open-eyes' own log, trimmed to fit one message", async () =
   assert.equal(reply.entries.at(-1)!.outcome, "ok");
   assert.ok(reply.entries[0].target!.length <= 301);
   assert.ok(encodeMessage(reply).length <= MAX_REPLY_BYTES);
+});
+
+test("the panel reads only the end of a long log", async () => {
+  const { readAuditEntries } = await import("../src/audit.ts");
+  const line = (i: number) => JSON.stringify({ time: new Date(i * 1000).toISOString(), action: `step ${i}`, outcome: "ok" });
+  writeFileSync(join(stateDir, "audit.log"), `${Array.from({ length: 5000 }, (_, i) => line(i)).join("\n")}\n`);
+  const entries = readAuditEntries(3, 300);
+  assert.deepEqual(entries.map((e) => e.action), ["step 4997", "step 4998", "step 4999"]);
+  assert.ok(readAuditEntries(30, 300).every((e) => e.action.startsWith("step ")), "a line cut by the start is dropped");
+});
+
+test("something else answering on the port does not stop the panel", async () => {
+  const server = createServer((_, response) => response.end("{}"));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  process.env.OPEN_EYES_PORT = String((server.address() as AddressInfo).port);
+  try {
+    assert.equal((await activity()).browser, null);
+  } finally {
+    process.env.OPEN_EYES_PORT = "9";
+    server.close();
+  }
 });
 
 test("the host answers the panel over stdin and stdout", async () => {

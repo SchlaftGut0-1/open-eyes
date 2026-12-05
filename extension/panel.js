@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat();
 let port;
+let shown = "";
 
 function status(text, live = false) {
   $("status").textContent = text;
@@ -37,7 +38,9 @@ function render(reply) {
   else status("Not connected: open-eyes is not driving a browser");
   $("actions").textContent = number.format(reply.actions);
   $("tokens").textContent = number.format(reply.tokens);
-  $("log").replaceChildren(...reply.entries.toReversed().map(item));
+  const entries = JSON.stringify(reply.entries);
+  if (entries !== shown) $("log").replaceChildren(...reply.entries.toReversed().map(item)); // Keeps a selection while nothing changed.
+  shown = entries;
   $("empty").hidden = reply.entries.length > 0;
 }
 
