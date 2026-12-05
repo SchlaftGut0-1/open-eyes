@@ -1120,6 +1120,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});
       await cliError("open", `${host}/go/https://admin:s3cret-pw@example.com/`);
       await cliError("open", `${host}/go/https%3A%2F%2Fadmin%3As3cret-pw%40example.com%2F`);
+      await cli("open", "file:///https://alice:s3cret-pw#word@example.com/").catch(() => {});
       const usage = await cli("usage");
       assert.doesNotMatch(usage, /s3cret-pw/);
       assert.match(usage, /^open view-source:\s+\d/m);
