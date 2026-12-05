@@ -373,7 +373,7 @@ async function main(argv: string[]): Promise<void> {
       return withDialog(`dialog ${action}`, async () => {
         // The overlay cannot ask while a dialog is open, but the user can answer it on screen.
         const open = openDialog(loadState().targetId);
-        const { confirm } = loadPolicy();
+        const confirm = action === "accept" ? loadPolicy().confirm : "never";
         if (action === "accept" && open && open.type !== "alert" && (confirm === "always" || (confirm === "risky" && hasRiskyWords(open.message)))) {
           const reason = `the ${open.type} ${JSON.stringify(open.message)} needs the user's own answer: ask them to answer it in the agent window, then take a new snapshot`;
           audit({ action: "dialog", target: `accept ${open.type} ${JSON.stringify(open.message)}`, outcome: "denied", detail: reason });
