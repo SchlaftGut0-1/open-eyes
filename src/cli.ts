@@ -229,7 +229,7 @@ let commandWords: string[] = [];
 function openLabel(input = ""): string {
   const url = URL.parse(toUrlOrInput(input));
   if (!url) return "open";
-  return url.host ? `open ${url.protocol}//${url.host}${url.pathname}` : `open ${url.protocol}`;
+  return ["http:", "https:", "file:"].includes(url.protocol) ? `open ${url.protocol}//${url.host}${url.pathname}` : `open ${url.protocol}`;
 }
 
 function toUrlOrInput(input: string): string {
