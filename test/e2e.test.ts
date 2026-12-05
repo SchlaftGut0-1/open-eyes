@@ -207,7 +207,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       await human.click("take");
       assert.match(await cliError("click", send), /taken control/);
+      assert.match(await cliError("eval", "document.title = 'changed'"), /taken control/);
+      assert.match(await cliError("close"), /taken control/);
       assert.match(await cli("status"), /in control: the user/);
+      assert.notEqual(await human.evaluate("document.title"), "changed");
 
       const waiting = cli("wait", "--timeout", "20");
       await sleep(1000);
@@ -562,6 +565,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.equal(await cli("dialog"), "no dialog is open");
     assert.match(await cliError("dialog", "accept"), /no dialog is open/);
     assert.match(await cliError("dialog", "dismiss", "text"), /dismiss takes no text/);
+
+    // close stays the way out of a window a dialog holds.
+    await cli("click", refOf(snapshot, "button Alert"));
+    assert.match(await cli("close"), /closed the agent window/);
   });
 
   test("a risky confirm needs the user's own answer", async () => {

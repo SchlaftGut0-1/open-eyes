@@ -303,28 +303,38 @@ export async function openPages(state: State): Promise<Map<string, string>> {
 export async function connectPage(state: State): Promise<{ cdp: CDP; page: Page }> {
   const { cdp, page } = await connectExistingPage(state);
   if (page) return { cdp, page };
-  const endpoint = await browserEndpoint(state);
-  const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-    url: "about:blank",
-    newWindow: endpoint !== appEndpointUrl(),
-  });
-  Object.assign(state, { targetId, refs: {} });
-  return { cdp, page: await attach(cdp, endpoint, targetId, state) };
+  try {
+    const endpoint = await browserEndpoint(state);
+    const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+      url: "about:blank",
+      newWindow: endpoint !== appEndpointUrl(),
+    });
+    Object.assign(state, { targetId, refs: {} });
+    return { cdp, page: await attach(cdp, endpoint, targetId, state) };
+  } catch (error) {
+    cdp.close();
+    throw error;
+  }
 }
 
 /** Like connectPage, but never opens a window: `page` is undefined when there is none. */
 export async function connectExistingPage(state: State): Promise<{ cdp: CDP; page?: Page }> {
   const endpoint = await browserEndpoint(state);
   const cdp = await CDP.connect(endpoint);
-  const { targetInfos } = await cdp.send<{ targetInfos: { targetId: string; type: string }[] }>(
-    "Target.getTargets",
-  );
-  const { targetId } = state;
-  if (!targetId || !targetInfos.some((t) => t.targetId === targetId && t.type === "page")) {
-    Object.assign(state, { targetId: undefined, refs: {} });
-    return { cdp };
+  try {
+    const { targetInfos } = await cdp.send<{ targetInfos: { targetId: string; type: string }[] }>(
+      "Target.getTargets",
+    );
+    const { targetId } = state;
+    if (!targetId || !targetInfos.some((t) => t.targetId === targetId && t.type === "page")) {
+      Object.assign(state, { targetId: undefined, refs: {} });
+      return { cdp };
+    }
+    return { cdp, page: await attach(cdp, endpoint, targetId, state) };
+  } catch (error) {
+    cdp.close(); // An open connection keeps the command from exiting.
+    throw error;
   }
-  return { cdp, page: await attach(cdp, endpoint, targetId, state) };
 }
 
 async function attach(cdp: CDP, endpoint: string, targetId: string, state: State): Promise<Page> {
