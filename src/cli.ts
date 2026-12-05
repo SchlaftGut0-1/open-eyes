@@ -23,11 +23,11 @@ import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
-import { toUrl, type Page } from "./page.ts";
+import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
-import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces } from "./state.ts";
+import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces, type State } from "./state.ts";
 import { activeTrace, deleteTraces, formatCommand, listTraces, readTrace, recordStep, startTrace, stopTrace, toExample, tracesDir } from "./trace.ts";
 
 const HELP = `open-eyes: give your AI agent eyes on a real browser, while you watch.
@@ -222,6 +222,20 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
   }
 }
 
+async function userInControl(state: State): Promise<boolean> {
+  try {
+    if (!(await openPages(state)).has(state.targetId!)) return false;
+    const { cdp, page } = await connectPage(state);
+    try {
+      return (await page.owner()) === "user";
+    } finally {
+      cdp.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
 
@@ -405,6 +419,8 @@ async function main(argv: string[]): Promise<void> {
     }
     case "close": {
       const state = loadState();
+      // close is the way out of a stuck window (a dialog, a damaged policy): it refuses only when the user surely has control.
+      if (state.targetId && (await userInControl(state))) throw new Error(USER_IN_CONTROL);
       const closed = await closeAgentWindow(state);
       saveState(state);
       if (space() !== "default") forgetSpace(space());

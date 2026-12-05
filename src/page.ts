@@ -877,6 +877,7 @@ export class Page {
     // Never the code: it may set a field to a secret, as fill's text may be one.
     return this.#audited("eval", `(${expression.length} characters)`, async () => {
       await this.#guard();
+      await this.#announce({ label: "run JavaScript" });
       await this.#confirm("run JavaScript in the page", false);
       return this.#evaluate(expression);
     });
