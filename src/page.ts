@@ -1305,20 +1305,25 @@ export class Page {
     const samePage = async () => {
       if ((await this.#loaderId()) !== asked) throw new Error(`the page changed before the user answered "${action}"; run "open-eyes snapshot" again`);
     };
-    while (Date.now() < deadline) {
-      await samePage();
-      await this.#overlay({ type: "confirm", id, message: action });
-      const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
-      if (decision === "allow") {
+    try {
+      while (Date.now() < deadline) {
         await samePage();
-        this.#allowed.push(action);
-        return;
+        await this.#overlay({ type: "confirm", id, message: action });
+        const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
+        if (decision === "allow") {
+          await samePage();
+          this.#allowed.push(action);
+          return;
+        }
+        if (decision === "deny") {
+          reason = `the user denied: ${action}`;
+          break;
+        }
+        await sleep(300);
       }
-      if (decision === "deny") {
-        reason = `the user denied: ${action}`;
-        break;
-      }
-      await sleep(300);
+    } catch (error) {
+      await this.#overlay({ type: "idle" });
+      throw error;
     }
     await this.#overlay({ type: "idle" });
     throw new PolicyError("denied", reason);

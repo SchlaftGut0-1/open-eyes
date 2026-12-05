@@ -15,6 +15,7 @@ All notable changes to open-eyes are documented here. The format follows
 - A policy file that is damaged or has a bad entry now allows nothing and says so. Before,
   it was ignored, which allowed every site.
 - The usage log no longer keeps passwords or queries that are part of an address.
+  `open-eyes usage reset` deletes what earlier versions kept.
 - With `policy confirm always`, `eval` and `drag` ask too.
 - Your answer counts only for the page it was asked on: if the page changes first, the action
   stops.

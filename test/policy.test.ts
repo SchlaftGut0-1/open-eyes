@@ -44,6 +44,7 @@ test("a blocked site stays blocked however its address is written", () => {
     assert.ok(blockedReason(p, url), url);
   }
   assert.ok(blockedReason(policy({ allow: ["github.com"] }), "view-source:https://github.com/"), "an allow list still covers only plain pages");
+  assert.equal(blockedReason(policy({}), "blob:null/550e8400-e29b-41d4-a716-446655440000"), undefined);
 });
 
 test("a policy with a bad entry is refused, not read as allowing everything", () => {

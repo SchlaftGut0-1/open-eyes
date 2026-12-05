@@ -23,7 +23,7 @@ import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
-import type { Page } from "./page.ts";
+import { toUrl, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
@@ -225,6 +225,20 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
 
+/** Where `open` goes, without the user name, password, query or fragment it may carry. */
+function openLabel(input = ""): string {
+  const url = URL.parse(toUrlOrInput(input));
+  return url ? `open ${url.protocol}//${url.host}${url.pathname}` : "open";
+}
+
+function toUrlOrInput(input: string): string {
+  try {
+    return toUrl(input);
+  } catch {
+    return "";
+  }
+}
+
 async function main(argv: string[]): Promise<void> {
   const named = takeOption(argv, "--space");
   if (named !== undefined) process.env.OPEN_EYES_SPACE = named; // Processes it starts work in it too.
@@ -398,7 +412,7 @@ async function main(argv: string[]): Promise<void> {
       return print(spaces().map((name) => `${name}: ${pages.get(loadState(name).targetId ?? "") ?? "no window"}`).join("\n"));
     }
     case "open":
-      return withPage(`open ${args[0] ?? ""}`, (page) => page.goto(need(args[0], "open <url>")));
+      return withPage(openLabel(args[0]), (page) => page.goto(need(args[0], "open <url>")));
     case "snapshot": {
       const original = [...args];
       const options = {

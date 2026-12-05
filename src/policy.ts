@@ -91,7 +91,7 @@ export function blockedReason(policy: Policy, url: string): string | undefined {
   const parsed = URL.parse(url);
   if (!parsed) return `"${url}" is not a valid URL`;
   const inner = /^(?:view-source|blob|filesystem):(.+)/.exec(parsed.href)?.[1];
-  const innerReason = inner && blockedReason(policy, inner);
+  const innerReason = inner && URL.parse(inner) && blockedReason(policy, inner);
   if (innerReason) return innerReason;
   if (parsed.href === "about:blank") return undefined;
   if (INTERNAL.has(parsed.protocol)) return `${parsed.protocol} pages are the browser's own (settings, saved passwords, extensions); open-eyes never opens them`;
