@@ -464,7 +464,7 @@ export class Page {
       await this.#announce({ label: `${verb} ${label}`, x, y, busy: true });
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
-        const submits = (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+        const submits = this.#policy.confirm === "risky" && (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
         const control = await this.#riskyControl(backendNodeId, frame);
         const on = control && control !== label ? ` on ${control}` : "";
         await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
@@ -1301,11 +1301,15 @@ export class Page {
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     const asked = await this.#loaderId();
     let reason = `the user did not allow "${action}" within ${CONFIRM_TIMEOUT_MS / 1000}s`;
-    while (Date.now() < deadline) {
+    const samePage = async () => {
       if ((await this.#loaderId()) !== asked) throw new Error(`the page changed before the user answered "${action}"; run "open-eyes snapshot" again`);
+    };
+    while (Date.now() < deadline) {
+      await samePage();
       await this.#overlay({ type: "confirm", id, message: action });
       const decision = await this.#evaluateInOverlayWorld(decisionExpression(id)).catch(() => null);
       if (decision === "allow") {
+        await samePage();
         this.#allowed.push(action);
         return;
       }

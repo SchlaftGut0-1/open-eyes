@@ -947,9 +947,13 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await human.click("deny");
       assert.match(await dragging, /the user denied: drag button "Continue"/);
       await cli("eval", `document.body.innerHTML = '<form><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
-      const clicking = cliErrorWith(ask, "click", refOf(await cli("snapshot", "--full"), "image Next"));
-      await human.click("deny");
-      assert.match(await clicking, /the user denied: click image "Next", which submits a form/);
+      const next = refOf(await cli("snapshot", "--full"), "image Next");
+      for (const command of [["click", next], ["drag", next, next]]) {
+        const submitting = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await submitting, new RegExp(`the user denied: ${command[0]} image "Next"`));
+      }
+      assert.equal(await cli("eval", "document.forms.length"), "1");
       await cli("eval", `document.body.innerHTML = '<button aria-label="Delete"><span><img alt="Logo" width=20 height=20></span></button>', 1`);
       const logo = refOf(await cli("snapshot", "--full"), "image Logo");
       for (const command of [["click", logo], ["drag", logo, logo]]) {
@@ -957,12 +961,17 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
         await human.click("deny");
         assert.match(await pressing, command[0] === "click" ? /the user denied: click image "Logo" on button "Delete"/ : /the user denied: drag image "Logo"/);
       }
-      await cli("eval", `document.body.innerHTML = '<button>Buy</button><button id=other>Delete</button>', document.querySelector("button").focus()`);
-      const moved = cliErrorWith(ask, "press", "Space");
-      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
-      await human.evaluate("other.focus()");
-      await human.click("allow");
-      assert.match(await moved, /the keyboard focus moved/);
+      for (const [key, html] of [
+        ["Space", "<button>Buy</button><button id=other>Delete</button>"],
+        ["Enter", '<form><input aria-label="First"></form><form><input id=other aria-label="Second"></form>'],
+      ]) {
+        await cli("eval", `document.body.innerHTML = ${JSON.stringify(html)}, document.querySelector("button, input").focus()`);
+        const moved = cliErrorWith(ask, "press", key);
+        await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+        await human.evaluate("other.focus()");
+        await human.click("allow");
+        assert.match(await moved, /the keyboard focus moved/);
+      }
       await human.click("take");
       assert.match(await cli("status"), /in control: the user/);
       await human.click("back");
