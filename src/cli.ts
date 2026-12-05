@@ -18,7 +18,7 @@ import {
   openPages,
 } from "./browser.ts";
 import { need, takeFlag, takeNumber, takeOption, takeTarget, takeTimeout } from "./args.ts";
-import { audit, readAudit, withoutSecrets } from "./audit.ts";
+import { audit, readAudit } from "./audit.ts";
 import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
@@ -225,11 +225,12 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
 
-/** Where `open` goes, without the user name, password, query or fragment it may carry. */
+/** Where `open` goes: the site, or a local file's path, never an address's path or query. */
 function openLabel(input = ""): string {
   const url = URL.parse(toUrlOrInput(input));
   if (!url) return "open";
-  return ["http:", "https:", "file:"].includes(url.protocol) ? `open ${withoutSecrets(`${url.protocol}//${url.host}${url.pathname}`)}` : `open ${url.protocol}`;
+  if (url.protocol === "file:") return `open ${url.href.split(/[?#]/)[0]}`;
+  return url.protocol === "http:" || url.protocol === "https:" ? `open ${url.origin}` : `open ${url.protocol}`;
 }
 
 function toUrlOrInput(input: string): string {
