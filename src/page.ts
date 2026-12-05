@@ -559,10 +559,10 @@ export class Page {
       await this.#guard();
       await this.#announce({ label: `press ${key}` });
       const presses = ["Enter", "Space", " "].includes(base);
-      const findRisk = async () => (presses && this.#policy.confirm === "risky" ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : "");
+      const findRisk = async () => (presses && this.#policy.confirm === "risky" ? this.#riskOfPressing(base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined);
       const risk = await findRisk();
-      await this.#confirm(`press ${key}${risk}`, risk !== "");
-      if ((await findRisk()) !== risk) throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+      await this.#confirm(`press ${key}${risk?.on ?? ""}`, risk !== undefined);
+      if ((await findRisk())?.node !== risk?.node) throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
       const finishDownload = await this.#watchDownloads();
       const network = await this.#trackNetwork();
       await dispatch();
@@ -1280,17 +1280,18 @@ export class Page {
     return undefined;
   }
 
-  async #riskOfPressing(submitsRiskyForm: string): Promise<string> {
+  async #riskOfPressing(submitsRiskyForm: string): Promise<{ node: string; on: string } | undefined> {
     const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
     for (const tree of [{ nodes, frame: undefined }, ...(await this.#frameContents()).values()]) {
       for (const node of tree.nodes) {
         if (!node.backendDOMNodeId || !node.properties?.some(({ name, value }) => name === "focused" && value.value)) continue;
         const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
-        if (isRiskyClick(label)) return ` on ${label}`;
-        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return ` on ${label}, which submits a form`;
+        const key = nodeKey(tree.frame, node.backendDOMNodeId);
+        if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
+        if ((await this.#callOn(node.backendDOMNodeId, tree.frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
       }
     }
-    return "";
+    return undefined;
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */

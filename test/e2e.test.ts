@@ -946,14 +946,14 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       const dragging = cliErrorWith(ask, "drag", submit, submit);
       await human.click("deny");
       assert.match(await dragging, /the user denied: drag button "Continue"/);
-      await cli("eval", `document.body.innerHTML = '<form><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
+      await cli("eval", `document.body.innerHTML = '<form method=post onsubmit="document.title = 1"><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
       const next = refOf(await cli("snapshot", "--full"), "image Next");
       for (const command of [["click", next], ["drag", next, next]]) {
         const submitting = cliErrorWith(ask, ...command);
         await human.click("deny");
         assert.match(await submitting, new RegExp(`the user denied: ${command[0]} image "Next"`));
       }
-      assert.equal(await cli("eval", "document.forms.length"), "1");
+      assert.equal(await cli("eval", "document.title"), "Links", "Deny keeps the form from being submitted");
       await cli("eval", `document.body.innerHTML = '<button aria-label="Delete"><span><img alt="Logo" width=20 height=20></span></button>', 1`);
       const logo = refOf(await cli("snapshot", "--full"), "image Logo");
       for (const command of [["click", logo], ["drag", logo, logo]]) {
@@ -962,7 +962,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
         assert.match(await pressing, command[0] === "click" ? /the user denied: click image "Logo" on button "Delete"/ : /the user denied: drag image "Logo"/);
       }
       for (const [key, html] of [
-        ["Space", "<button>Buy</button><button id=other>Delete</button>"],
+        ["Space", "<button>Buy</button><button id=other>Buy</button>"],
         ["Enter", '<form><input aria-label="First"></form><form><input id=other aria-label="Second"></form>'],
       ]) {
         await cli("eval", `document.body.innerHTML = ${JSON.stringify(html)}, document.querySelector("button, input").focus()`);
