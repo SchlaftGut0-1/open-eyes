@@ -9,7 +9,7 @@ import { test } from "node:test";
 // state.ts reads the state dir when it loads, so set it first.
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "open-eyes-spaces-"));
 delete process.env.OPEN_EYES_PORT;
-const { forgetSpace, loadState, saveState, spaceDir, spaces, stateDir } = await import("../src/state.ts");
+const { forgetSpace, loadState, saveState, space, spaceDir, spaces, stateDir } = await import("../src/state.ts");
 
 const TARGET = (n: number) => String(n).repeat(32);
 const inSpace = <T>(name: string, run: () => T): T => {
@@ -70,6 +70,11 @@ test("commands in two spaces saving the shared state at once keep both changes",
     const { daemonPid, showTokens, port } = loadState();
     assert.deepEqual({ daemonPid, showTokens, port }, { daemonPid: 1300, showTokens: round % 2 === 0 || undefined, port: 2300 + round }, `round ${round}`);
   }
+});
+
+test("a space name means the same space in any case", () => {
+  assert.equal(inSpace("Work", () => space()), "work");
+  assert.equal(inSpace("WORK", () => spaceDir()), inSpace("work", () => spaceDir()));
 });
 
 test("a closed space is forgotten while its watcher deletes its own files", async () => {
