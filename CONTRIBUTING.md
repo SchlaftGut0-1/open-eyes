@@ -60,7 +60,6 @@ CI on Node 22 and 24 and CodeQL passing. Pull requests into `main` must come fro
 
 1. From `develop`, create `release/X.Y.Z`. Run `npm version X.Y.Z --no-git-tag-version`
    and move the `[Unreleased]` notes in `CHANGELOG.md` under a new `[X.Y.Z]` heading.
-   For a stable release, also update the version in the install commands in `README.md`.
 2. Open a pull request into `main` and merge it with a merge commit once checks pass.
 3. Tag the merge on `main` and push the tag:
    ```bash
@@ -71,7 +70,11 @@ CI on Node 22 and 24 and CodeQL passing. Pull requests into `main` must come fro
    tests, packs the package, signs its build provenance and publishes the GitHub release
    with the `CHANGELOG.md` notes, the package, its checksum and its provenance
    (`.sigstore.json` bundle and `.intoto.jsonl` statement). Pre-release versions (`X.Y.Z-beta.N`, `X.Y.Z-rc.N`) are
-   published as GitHub pre-releases and never become the latest release.
+   published as GitHub pre-releases and never become the latest release. It then
+   publishes the same package to npm, where pre-releases get the `next` tag.
+
+   Published `v*` tags cannot be moved or deleted, and only maintainers can create them.
+   To fix a bad release, publish a new version.
 4. Open a pull request from `main` into `develop` and merge it with a merge commit, not a
    squash: a squashed back-merge makes every later release conflict on `package.json`
    and the changelog. `develop` only accepts squash merges, so a maintainer does this

@@ -1,0 +1,66 @@
+--- a/chrome/browser/ui/layout_constants.cc
++++ b/chrome/browser/ui/layout_constants.cc
+@@ -157,7 +157,7 @@
+     case LayoutConstant::kVerticalTabMinWidth:
+       return 28;
+     case LayoutConstant::kVerticalTabStripHorizontalPadding:
+-      return 12;
++      return 8;
+     case LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding:
+       return 12;
+     case LayoutConstant::kVerticalTabStripCollapsedVerticalPadding:
+@@ -241,7 +241,7 @@
+       return gfx::Insets::VH(4, 0);
+ 
+     case VERTICAL_TAB_STRIP_BOTTOM_BUTTON_UNCOLLAPSED:
+-      return gfx::Insets::VH(5, 14);
++      return gfx::Insets::VH(5, 8);
+ 
+     case VERTICAL_TAB_STRIP_BOTTOM_BUTTON_COLLAPSED:
+       return gfx::Insets::VH(5, 6);
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -70,7 +70,7 @@
+   // TODO(crbug.com/465832180): Replace constant based width final max width for
+   // view.
+   static constexpr int kUncollapsedMaxWidth = 400;
+-  static constexpr int kCollapsedWidth = 56;
++  static constexpr int kCollapsedWidth = 44;
+   // TODO(crbug.com/465833741): Determine snapping behavior.
+   static constexpr int kCollapseSnapWidth =
+       (kUncollapsedMinWidth + kCollapsedWidth) / 2;
+--- a/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
++++ b/chrome/browser/ui/views/tabs/common/horizontal_tab_style_views.cc
+@@ -88,8 +88,9 @@
+                                    tab_style()->GetSeparatorSize().width()) *
+                                   scale;
+ 
+-  // Selected, hover, and inactive tab fills are a detached squarcle tab.
+-  if (path_type == TabStyle::PathType::kHighlight ||
++  if (path_type == TabStyle::PathType::kActiveTab ||
++      path_type == TabStyle::PathType::kBorder ||
++      path_type == TabStyle::PathType::kHighlight ||
+       path_type == TabStyle::PathType::kHitTest) {
+     float top_left_corner_radius = content_corner_radius;
+     float top_right_corner_radius = content_corner_radius;
+@@ -681,8 +682,7 @@
+ }
+ 
+ SkPath HorizontalTabStyleViews::GetOverlinePath(float scale) const {
+-  return GetPath(TabStyle::PathType::kBorder, scale,
+-                 {.should_paint_extension = false});
++  return SkPath();
+ }
+ 
+ bool HorizontalTabStyleViews::ShouldPaintTabBackgroundColor(
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -103,6 +103,8 @@
+                     : views::MaximumFlexSizeRule::kUnbounded,
+           false, views::MinimumFlexSizeRule::kPreferred));
+ 
++  new_tab_button_->SetHorizontalAlignment(collapsed ? gfx::ALIGN_CENTER
++                                                    : gfx::ALIGN_LEFT);
+   new_tab_button_->SetInsets(GetLayoutInsets(
+       collapsed ? LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_COLLAPSED
+                 : LayoutInset::VERTICAL_TAB_STRIP_BOTTOM_BUTTON_UNCOLLAPSED));

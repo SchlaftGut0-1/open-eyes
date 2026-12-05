@@ -92,3 +92,25 @@ jobs:
           if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "$FILE" "$FILE.sha256" "$FILE.sigstore.json" "$FILE.intoto.jsonl" "${prerelease[@]}" \
             --title "open-eyes $version" --notes-file notes.md --verify-tag
+
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      attestations: read
+      contents: read
+      id-token: write # trusted publishing and provenance
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Publish the released package to npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "*.tgz"
+          gh attestation verify ./*.tgz --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF"
+          tag=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then tag=(--tag next); fi
+          npm publish ./*.tgz --provenance --access public "${tag[@]}"

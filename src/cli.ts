@@ -3,6 +3,9 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  APP_CLOSED,
+  appEndpoint,
+  appInstalled,
   browserVersion,
   closeAgentWindow,
   connectBrowser,
@@ -11,6 +14,8 @@ import {
   disconnectBrowser,
   findEverydayBrowser,
   launch,
+  launchApp,
+  openPages,
 } from "./browser.ts";
 import { need, takeFlag, takeNumber, takeOption, takeTarget, takeTimeout } from "./args.ts";
 import { audit, readAudit } from "./audit.ts";
@@ -18,31 +23,39 @@ import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
-import type { Page } from "./page.ts";
+import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
-import { loadState, profileDir, saveState, socketPath } from "./state.ts";
+import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces, type State } from "./state.ts";
 import { activeTrace, deleteTraces, formatCommand, listTraces, readTrace, recordStep, startTrace, stopTrace, toExample, tracesDir } from "./trace.ts";
 
 const HELP = `open-eyes: give your AI agent eyes on a real browser, while you watch.
 
-Usage: open-eyes <command> [args]
+Usage: open-eyes <command> [args] [--space <name>]
+
+  --space <name>         Work in the agent window of space <name> (or set
+                         OPEN_EYES_SPACE), so several agents do not share one;
+                         each space has its own window and refs (default: default)
 
 Browser
-  launch [--headless]    Start a visible browser with the open-eyes profile
+  launch [--headless]    Open open-eyes Browser, or another browser with the open-eyes
+                         profile when it is not installed
                          (--headless: no window, for CI or background work)
   connect                Use your everyday browser, with your logins, instead
                          (enable it first at chrome://inspect/#remote-debugging)
-    --browser <name>     chrome, chromium, brave or edge (default: first found)
+    --browser <name>     chrome, chromium, brave or edge (default: first found;
+                         needed while open-eyes Browser is open)
     --endpoint <ws-url>  A local DevTools WebSocket URL to connect to directly
   disconnect             Stop using your everyday browser
   status                 Show the browser and the agent window
-  close                  Close the agent window
+  close                  Close the agent window (and forget its space)
+  spaces                 List the spaces and the page each one shows
   version, --version     Print the open-eyes version
 
 Page (works in the agent's own window)
-  open <url|file>        Open a URL, or a local file by its path
+  open <url|file>        Open a URL, or a local file by its path; to search a site,
+                         use its search box, not a search URL
   snapshot               Print what is on screen as text, plus an outline of the rest;
                          actionable elements get @N refs, which stay the same for an
                          element while the page is loaded
@@ -57,7 +70,8 @@ Page (works in the agent's own window)
     --right, --double    Right-click (context menus) or double-click instead
   fill <@N> <text>       Replace the content of a field
   press <key>            Press a key (Enter, Tab, Escape, ArrowDown, a, ...), with
-                         Alt+, Control+, Meta+ or Shift+ for a combination (Control+a)
+                         Alt+, Control+, Meta+ or Shift+ for a combination
+                         (Control+a, or Meta+a on macOS)
   select <@N> <option>   Choose an option by its text in a dropdown (native or custom)
   hover <@N>             Move the mouse over an element and report what appeared
   drag <@N> <@M>         Drag an element onto another (lists, boards, drop zones)
@@ -163,10 +177,6 @@ const CONNECT_HELP = `no browser with remote debugging enabled was found.
 In Chrome 144+ (or Chromium, Brave, Edge), type chrome://inspect/#remote-debugging in the
 address bar, turn on remote debugging there, and run "open-eyes connect" again.`;
 
-/**
- * Runs a page command and records what it printed, which is what the agent reads and pays
- * for in tokens. `label` names the command in `open-eyes usage`; it never holds typed text.
- */
 /** Answers the open dialog; counted and traced like the page commands. */
 async function withDialog(label: string, answer: () => Promise<string>): Promise<void> {
   const started = Date.now();
@@ -212,15 +222,56 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
   }
 }
 
+async function userInControl(state: State): Promise<boolean> {
+  try {
+    if (!(await openPages(state)).has(state.targetId!)) return false;
+    const { cdp, page } = await connectPage(state);
+    try {
+      return (await page.owner()) === "user";
+    } finally {
+      cdp.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** The command as typed, for traces; args are consumed while parsing. */
 let commandWords: string[] = [];
 
-async function main([command, ...args]: string[]): Promise<void> {
+/** Where `open` goes: the site, or a local file's name, never an address's path or query. */
+function openLabel(input = ""): string {
+  const url = URL.parse(toUrlOrInput(input));
+  if (!url) return "open";
+  if (url.protocol === "file:") return /[:@]/.test(basename(url.pathname)) ? "open file:" : `open file:${basename(url.pathname)}`;
+  return url.protocol === "http:" || url.protocol === "https:" ? `open ${url.origin}` : `open ${url.protocol}`;
+}
+
+function toUrlOrInput(input: string): string {
+  try {
+    return toUrl(input);
+  } catch {
+    return "";
+  }
+}
+
+async function main(argv: string[]): Promise<void> {
+  const named = takeOption(argv, "--space");
+  if (named !== undefined) process.env.OPEN_EYES_SPACE = named; // Processes it starts work in it too.
+  space(); // Refuses a bad name before anything uses it.
+  const [command, ...args] = argv;
   commandWords = [command, ...args];
   switch (command) {
     case "launch": {
       const state = loadState();
-      const { binary, alreadyRunning } = await launch(state.port, { headless: args.includes("--headless") });
+      const headless = args.includes("--headless");
+      // Commands go to a browser already on the port before open-eyes Browser, so launch must too.
+      if (!headless && !process.env.OPEN_EYES_BROWSER && !(await browserVersion(state.port))) {
+        const app = await launchApp();
+        if (app === "running") return print("open-eyes Browser is already running");
+        if (app === "launched") return print("launched open-eyes Browser");
+      }
+      const { binary, alreadyRunning } = await launch(state.port, { headless });
       saveState(state);
       print(
         alreadyRunning
@@ -235,8 +286,9 @@ async function main([command, ...args]: string[]): Promise<void> {
         print(`browser: your everyday browser, connected through the open-eyes daemon (pid ${state.daemonPid})`);
       } else {
         const version = await browserVersion(state.port);
-        if (!version) return print(`no browser on port ${state.port}; run "open-eyes launch" or "open-eyes connect"`);
-        print(`browser: ${version.Browser} on port ${state.port}`);
+        if (version) print(`browser: ${version.Browser} on port ${state.port}`);
+        else if (await appEndpoint()) print("browser: open-eyes Browser");
+        else return print(appInstalled() ? APP_CLOSED : `no browser on port ${state.port}; run "open-eyes launch" or "open-eyes connect"`);
       }
       // Only look: status must not open an agent window in the user's browser.
       try {
@@ -258,6 +310,11 @@ async function main([command, ...args]: string[]): Promise<void> {
       let endpoint = takeOption(args, "--endpoint");
       let name = endpoint ?? "";
       if (!endpoint) {
+        if (!browser && (await appEndpoint())) {
+          throw new Error(
+            'agent commands already use open-eyes Browser, where you can log in too; to use your everyday browser instead, run "open-eyes connect --browser <name>"',
+          );
+        }
         const found = findEverydayBrowser(browser);
         if (!found) throw new Error(CONNECT_HELP);
         ({ url: endpoint, name } = found);
@@ -362,12 +419,19 @@ async function main([command, ...args]: string[]): Promise<void> {
     }
     case "close": {
       const state = loadState();
+      // close is the way out of a stuck window (a dialog, a damaged policy): it refuses only when the user surely has control.
+      if (state.targetId && (await userInControl(state))) throw new Error(USER_IN_CONTROL);
       const closed = await closeAgentWindow(state);
       saveState(state);
+      if (space() !== "default") forgetSpace(space());
       return print(closed ? "closed the agent window" : "no agent window to close");
     }
+    case "spaces": {
+      const pages = await openPages(loadState()).catch(() => new Map<string, string>());
+      return print(spaces().map((name) => `${name}: ${pages.get(loadState(name).targetId ?? "") ?? "no window"}`).join("\n"));
+    }
     case "open":
-      return withPage(`open ${args[0] ?? ""}`, (page) => page.goto(need(args[0], "open <url>")));
+      return withPage(openLabel(args[0]), (page) => page.goto(need(args[0], "open <url>")));
     case "snapshot": {
       const original = [...args];
       const options = {
@@ -399,7 +463,7 @@ async function main([command, ...args]: string[]): Promise<void> {
     case "upload": {
       const [target, label] = takeTarget(args, "upload <@N> <file...>");
       if (!args.length) throw new Error("usage: open-eyes upload <@N> <file...>");
-      return withPage(`upload ${label} ${args.map((f) => f.split("/").pop()).join(" ")}`, (page) => page.upload(target, args));
+      return withPage(`upload ${label} ${args.map((file) => basename(file)).join(" ")}`, (page) => page.upload(target, args));
     }
     case "drag": {
       if (args.length !== 2 || !args.every((arg) => /^@\d+$/.test(arg))) throw new Error("usage: open-eyes drag <@N> <@M>");

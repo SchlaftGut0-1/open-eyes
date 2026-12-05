@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { once } from "node:events";
@@ -17,7 +17,8 @@ const execFileAsync = promisify(execFile);
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 const fixture = (name: string) => pathToFileURL(join(import.meta.dirname, "fixtures", name)).href;
 
-const root = mkdtempSync(join(tmpdir(), "open-eyes-e2e-"));
+// macOS limits socket paths to 103 characters, and its own temp folder takes half of them.
+const root = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "open-eyes-e2e-"));
 const port = 9400 + Math.floor(Math.random() * 500);
 const env = {
   ...process.env,
@@ -81,7 +82,7 @@ async function humanAt(): Promise<{
   send: (method: string, params?: object) => Promise<any>;
   close: () => void;
 }> {
-  const { targetId } = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "state.json"), "utf8"));
+  const { targetId } = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "window.json"), "utf8"));
   const cdp = await CDP.connect((await browserVersion(port))!.webSocketDebuggerUrl);
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const evaluate = async (expression: string, contextId?: number) =>
@@ -115,7 +116,7 @@ async function humanAt(): Promise<{
   };
 }
 
-describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no Chromium-based browser" }, () => {
+describe("open-eyes against a real browser", { skip: findBrowser() || process.env.CI ? false : "no Chromium-based browser" }, () => {
   before(() => cli("launch", "--headless"));
 
   after(async () => {
@@ -206,7 +207,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     try {
       await human.click("take");
       assert.match(await cliError("click", send), /taken control/);
+      assert.match(await cliError("eval", "document.title = 'changed'"), /taken control/);
+      assert.match(await cliError("close"), /taken control/);
       assert.match(await cli("status"), /in control: the user/);
+      assert.notEqual(await human.evaluate("document.title"), "changed");
 
       const waiting = cli("wait", "--timeout", "20");
       await sleep(1000);
@@ -250,10 +254,14 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     }
   });
 
+  test("launch keeps to the browser already on the port, which the other commands use", async () => {
+    assert.match(await cliWith({ OPEN_EYES_BROWSER: "" }, "launch"), /browser already running on port/);
+  });
+
   test("connect drives a browser through the daemon, and disconnect stops it", async () => {
     const endpoint = (await browserVersion(port))!.webSocketDebuggerUrl;
     assert.match(await cli("connect", "--endpoint", endpoint), /connected to .*Chrome/);
-    const { daemonPid } = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "state.json"), "utf8"));
+    const daemonPid = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "shared", "daemonPid.json"), "utf8")).value;
     assert.ok(daemonPid > 0);
     try {
       assert.match(await cli("status"), /connected through the open-eyes daemon/);
@@ -265,10 +273,23 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
       // Download events are browser-wide: the daemon must pass them on.
       await cli("open", fixture("files.html"));
       assert.match(await cli("click", refOf(await cli("snapshot"), "link Download notes")), /downloaded .*notes/);
+      // Spaces work through the daemon too, each in its own window.
+      await Promise.all([cli("open", fixture("form.html")), cli("open", fixture("links.html"), "--space", "a"), cli("open", fixture("search.html"), "--space", "b")]);
+      assert.match(await cli("spaces"), /^a: file:.*links\.html$/m);
+      // Many clients at once through the one connection: each gets answers from its own window.
+      const titles = { default: "Test form", a: "Links", b: "Search" };
+      const asked = Object.keys(titles).flatMap((space) => Array.from({ length: 6 }, () => space as keyof typeof titles));
+      const answers = await Promise.all(asked.map((space) => cli("eval", "document.title", "--space", space)));
+      assert.deepEqual(answers, asked.map((space) => titles[space]));
     } finally {
       assert.match(await cli("disconnect"), /disconnected/);
     }
     assert.throws(() => process.kill(daemonPid, 0), "the daemon should have exited");
+    await until(async () => {
+      const pages = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { url: string }[];
+      return !pages.some((p) => /fixtures\/(form|links|search)\.html$/.test(p.url));
+    }, "disconnect to close every space's window");
+    assert.doesNotMatch(await cli("spaces"), /^a:/m);
     assert.match(await cli("status"), new RegExp(`on port ${port}`));
   });
 
@@ -391,6 +412,28 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     assert.match(await cli("status"), /agent window: none/, "the first status must not have opened one");
     await cli("open", fixture("form.html"));
     assert.match(await cli("status"), /agent window: file:.*form\.html/);
+  });
+
+  test("spaces have their own windows and refs, and run at the same time", async () => {
+    const a = { OPEN_EYES_SPACE: "a" };
+    const b = { OPEN_EYES_SPACE: "b" };
+    await cli("open", fixture("form.html"));
+    await Promise.all([cliWith(a, "open", fixture("links.html")), cli("open", fixture("search.html"), "--space", "b")]);
+    const [linksPage, searchPage] = await Promise.all([cliWith(a, "snapshot"), cliWith(b, "snapshot")]);
+    assert.match(linksPage, /^title: "Links"$/m);
+    assert.doesNotMatch(searchPage, /^title: "Links"$/m);
+    await Promise.all([cliWith(a, "click", refOf(linksPage, "link About")), cli("fill", "--name", "Name", "Ana")]);
+    assert.match(await cliWith(a, "eval", "location.pathname"), /second\.html$/);
+    assert.equal(await cli("eval", "document.getElementById('name').value"), "Ana");
+    assert.match(await cliWith(b, "eval", "location.pathname"), /search\.html$/);
+
+    const listed = await cli("spaces");
+    assert.match(listed, /^default: file:.*form\.html$/m);
+    assert.match(listed, /^a: file:.*second\.html$/m);
+    assert.match(await cli("close", "--space", "a"), /closed the agent window/);
+    assert.doesNotMatch(await cli("spaces"), /^a:/m, "a closed space is forgotten");
+    await cliWith(b, "close");
+    await assert.rejects(cliWith({ OPEN_EYES_SPACE: "../x" }, "status"), /a space name is up to 32/);
   });
 
   test("token usage is recorded per command and shown in the window", async () => {
@@ -522,6 +565,10 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     assert.equal(await cli("dialog"), "no dialog is open");
     assert.match(await cliError("dialog", "accept"), /no dialog is open/);
     assert.match(await cliError("dialog", "dismiss", "text"), /dismiss takes no text/);
+
+    // close stays the way out of a window a dialog holds.
+    await cli("click", refOf(snapshot, "button Alert"));
+    assert.match(await cli("close"), /closed the agent window/);
   });
 
   test("a risky confirm needs the user's own answer", async () => {
@@ -583,7 +630,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     await cli("eval", "positions.clear(), 1");
     const intoView = await cli("scroll", refOf(await cli("snapshot", "--find", "Bottom button"), "button Bottom button"));
     assert.match(intoView, /button Bottom button @\d+/);
-    assert.ok(Number(await cli("eval", "positions.size")) >= 2, "scrolling to the element was smooth");
+    // With animations off in the system, as on GitHub's Windows runners, Chrome jumps there.
+    const still = (await cli("eval", "matchMedia('(prefers-reduced-motion: reduce)').matches")) === "true";
+    assert.ok(Number(await cli("eval", "positions.size")) >= (still ? 1 : 2), "scrolling to the element was smooth");
   });
 
   test("snapshot finds what is on screen on a scaled screen", async () => {
@@ -852,7 +901,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     try {
       const pressing = cliErrorWith(ask, "press", "Enter");
       await human.click("deny");
-      assert.match(await pressing, /the user denied: press Enter, which submits a form/);
+      assert.match(await pressing, /the user denied: press Enter on .*, which submits a form/);
     } finally {
       human.close();
     }
@@ -872,6 +921,140 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
     } finally {
       human.close();
     }
+  });
+
+  test("pressing a risky button with the keyboard, or dragging it, asks like a click", async () => {
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    await cli("open", fixture("links.html"));
+    const buy = refOf(await cli("snapshot"), "button Buy");
+    const human = await humanAt();
+    try {
+      for (const [command, denied] of [
+        [["press", "Space"], /the user denied: press Space on button "Buy"/],
+        [["press", "Enter"], /the user denied: press Enter on button "Buy"/],
+        [["drag", buy, buy], /the user denied: drag button "Buy"/],
+      ] as const) {
+        await cli("eval", "document.querySelector('button').focus()");
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, denied);
+      }
+      assert.equal(await cli("eval", "document.title"), "Links");
+
+      const form = "<form><input type=password><button>Log in</button></form>";
+      await cli("eval", `document.body.innerHTML = '<iframe srcdoc="${form}"></iframe>', 1`);
+      await sleep(300);
+      await cli("eval", "document.querySelector('iframe').contentDocument.querySelector('button').focus()");
+      const submitting = cliErrorWith(ask, "press", "Space");
+      await human.click("deny");
+      assert.match(await submitting, /the user denied: press Space on button "Log in", which submits a form/);
+
+      // A field named like a form method must not switch the check off.
+      await cli("eval", `document.body.innerHTML = '<form><input id=f><input type=hidden name=querySelector><button>Continue</button></form>', f.focus()`);
+      assert.match(await cliErrorWith(ask, "press", "Enter"), /could not check the element/);
+      await cli("eval", `document.body.innerHTML = '<form><input><button type=submit>Continue</button></form>', 1`);
+      const submit = refOf(await cli("snapshot"), "button Continue");
+      const dragging = cliErrorWith(ask, "drag", submit, submit);
+      await human.click("deny");
+      assert.match(await dragging, /the user denied: drag button "Continue"/);
+      await cli("eval", `document.body.innerHTML = '<form method=post onsubmit="document.title = 1"><input><button><img alt="Next" width=20 height=20></button></form>', 1`);
+      const next = refOf(await cli("snapshot", "--full"), "image Next");
+      for (const command of [["click", next], ["drag", next, next]]) {
+        const submitting = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await submitting, new RegExp(`the user denied: ${command[0]} image "Next"`));
+      }
+      assert.equal(await cli("eval", "document.title"), "Links", "Deny keeps the form from being submitted");
+      await cli("eval", `document.body.innerHTML = '<button aria-label="Delete"><span><img alt="Logo" width=20 height=20></span></button>', 1`);
+      const logo = refOf(await cli("snapshot", "--full"), "image Logo");
+      for (const command of [["click", logo], ["drag", logo, logo]]) {
+        const pressing = cliErrorWith(ask, ...command);
+        await human.click("deny");
+        assert.match(await pressing, command[0] === "click" ? /the user denied: click image "Logo" on button "Delete"/ : /the user denied: drag image "Logo"/);
+      }
+      for (const [key, html] of [
+        ["Space", "<button>Buy</button><button id=other>Buy</button>"],
+        ["Enter", '<form><input aria-label="First"></form><form><input id=other aria-label="Second"></form>'],
+      ]) {
+        await cli("eval", `document.body.innerHTML = ${JSON.stringify(html)}, document.querySelector("button, input").focus()`);
+        const moved = cliErrorWith(ask, "press", key);
+        await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+        await human.evaluate("other.focus()");
+        await human.click("allow");
+        assert.match(await moved, /the keyboard focus moved/);
+      }
+      await human.click("take");
+      assert.match(await cli("status"), /in control: the user/);
+      await human.click("back");
+    } finally {
+      human.close();
+    }
+  });
+
+  test("an answer counts only for the page it was asked on", async () => {
+    await cli("open", fixture("links.html"));
+    const human = await humanAt();
+    try {
+      const buying = cliErrorWith({ OPEN_EYES_CONFIRM: "risky" }, "click", refOf(await cli("snapshot"), "button Buy"));
+      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+      await human.navigate(fixture("second.html"));
+      assert.match(await buying, /the page changed before the user answered/);
+    } finally {
+      human.close();
+    }
+  });
+
+  test("an answer counts only for the iframe and the element it was asked about", async () => {
+    // localhost and 127.0.0.1 are different sites, so both iframes run in their own process.
+    const server = createServer((request, response) => {
+      const port = (server.address() as { port: number }).port;
+      const pages: Record<string, string> = {
+        "/": `<iframe id=a src="http://127.0.0.1:${port}/buy"></iframe><iframe id=b src="http://127.0.0.1:${port}/buy"></iframe>`,
+        "/buy": `<button style="width: 120px; height: 40px">Delete</button>`,
+        "/keep": `<button style="width: 120px; height: 40px">Keep</button>`,
+      };
+      response.setHeader("content-type", "text/html");
+      response.end(pages[request.url ?? ""] ?? "");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const ask = { OPEN_EYES_CONFIRM: "risky" };
+    const human = await humanAt();
+    const question = () => until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+    try {
+      await cli("open", `http://localhost:${port}/`);
+      const [first] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      const clicking = cliErrorWith(ask, "click", first.trim().split(" ").pop()!);
+      await question();
+      await human.evaluate(`a.src = "http://127.0.0.1:${port}/keep"`);
+      await until(() => cli("snapshot", "--full").then((page) => page.includes("button Keep")), "the new iframe");
+      await human.click("allow");
+      assert.match(await clicking, /moved or is gone before the user's answer/);
+
+      await cli("open", `http://localhost:${port}/`);
+      const [one] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
+      await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+      for (const mode of ["risky", "always"]) {
+        await human.evaluate("a.focus()");
+        await cliWith({ OPEN_EYES_CONFIRM: "never" }, "click", one.trim().split(" ").pop()!);
+        const pressing = cliErrorWith({ OPEN_EYES_CONFIRM: mode }, "press", "Space");
+        await question();
+        const { x, y } = await human.evaluate("(({ x, y }) => ({ x: x + 20, y: y + 20 }))(b.getBoundingClientRect())");
+        for (const type of ["mousePressed", "mouseReleased"]) await human.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        await human.click("allow");
+        assert.match(await pressing, /the keyboard focus moved/, mode);
+      }
+    } finally {
+      human.close();
+      server.close();
+    }
+  });
+
+  test("a damaged policy file allows nothing", async () => {
+    const config = { XDG_CONFIG_HOME: join(root, "damaged") };
+    mkdirSync(join(root, "damaged", "open-eyes"), { recursive: true });
+    writeFileSync(join(root, "damaged", "open-eyes", "policy.json"), '{"allow":["example.com"],}');
+    assert.match(await cliErrorWith(config, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
   });
 
   test("clicking a form's submit button asks as Enter does", async () => {
@@ -921,7 +1104,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
   test("press sends key combinations", async () => {
     await cli("open", fixture("form.html"));
     await cli("fill", refOf(await cli("snapshot"), "textbox Name"), "Ana María");
-    await cli("press", "Control+a"); // Selects the field's text, typing no "a".
+    await cli("press", process.platform === "darwin" ? "Meta+a" : "Control+a");
     await cli("press", "Backspace");
     assert.equal(await cli("eval", "document.getElementById('name').value"), "");
     await cli("press", "Tab");
@@ -990,6 +1173,14 @@ describe("open-eyes against a real browser", { skip: findBrowser() ? false : "no
       assert.equal(await cli("open", `http://admin:s3cret-pw@${host}/admin`), `http://${host}/admin`);
       assert.match(await cli("snapshot"), /heading Inside/);
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
+      await cliError("open", `${host}/admin?token=s3cret-pw`);
+      await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});
+      await cliError("open", `${host}/go/https://admin:s3cret-pw@example.com/`);
+      await cliError("open", `${host}/go/https%3A%2F%2Fadmin%3As3cret-pw%40example.com%2F`);
+      await cli("open", "file:///https://alice:s3cret-pw#word@example.com/").catch(() => {});
+      const usage = await cli("usage");
+      assert.doesNotMatch(usage, /s3cret-pw/);
+      assert.match(usage, /^open view-source:\s+\d/m);
       await cli("trace", "start", "Log in to the intranet");
       await cli("open", `http://admin:s3cret-pw@${host}/admin`);
       const id = (await cli("trace", "stop", "done")).match(/stopped trace ([\w-]+)/)![1];

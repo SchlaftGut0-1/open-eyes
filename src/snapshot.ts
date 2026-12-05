@@ -2,6 +2,7 @@ import type { Ref } from "./state.ts";
 
 export type AXNode = {
   nodeId: string;
+  parentId?: string;
   ignored: boolean;
   role?: { value: string };
   name?: {

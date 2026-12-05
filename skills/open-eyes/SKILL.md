@@ -9,9 +9,10 @@ You work in your own visible browser window; the user watches live and can take 
 
 ## Start
 
-`open-eyes status`; if no browser runs, `open-eyes launch` (visible; `--headless` only if
-the user asks). For the user's everyday browser and logins: `open-eyes connect` (they
-enable `chrome://inspect/#remote-debugging` and approve once); `open-eyes disconnect` after.
+`open-eyes status`; if no browser runs, `open-eyes launch` (opens open-eyes Browser when
+installed; `--headless` only if the user asks). Logins work in open-eyes Browser. Only if
+the user asks for their everyday browser: `open-eyes connect --browser <name>` (they enable
+`chrome://inspect/#remote-debugging` and approve once); `open-eyes disconnect` after.
 
 ## Loop
 
@@ -22,6 +23,9 @@ enable `chrome://inspect/#remote-debugging` and approve once); `open-eyes discon
    `upload @7 file.pdf`, `press Enter`. Each prints what changed. After "the page
    changed to ...", old refs are rejected.
    No ref? `click --name "Save"`.
+4. Search like a person: open the site, find its search box (`snapshot --find "Search"`),
+   `fill @N "query"`, `press Enter`. Never build a search URL (`?q=...`) or put the query
+   in `open`; the user watches the normal flow, and sites treat made-up URLs as bots.
 
 Cheaper than reading everything:
 
@@ -55,3 +59,4 @@ the result.
   user's Allow. After "the user denied", don't retry; ask what to do.
 - Never run `open-eyes policy ...` unless the user asks.
 - Stay in your window, ask before anything irreversible, `open-eyes close` when done.
+  If the user gives you a space (`--space <name>` or `OPEN_EYES_SPACE`), add it to every command.

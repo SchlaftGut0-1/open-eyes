@@ -5,6 +5,7 @@ import { withoutSecrets } from "../src/audit.ts";
 test("the audit log keeps only origin and path of URLs", () => {
   assert.equal(withoutSecrets("https://example.com/a?phone=123&token=x#y"), "https://example.com/a");
   assert.equal(withoutSecrets("https://example.com/verify#code=42"), "https://example.com/verify");
+  assert.equal(withoutSecrets("https://alice:x@secret@example.com/"), "https://example.com/");
   assert.equal(
     withoutSecrets('the page changed to https://shop.example/search?q=ana%40mail.com; run "open-eyes snapshot"'),
     'the page changed to https://shop.example/search; run "open-eyes snapshot"',
