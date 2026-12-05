@@ -90,7 +90,8 @@ left alone. `open-eyes disconnect` closes that window and stops the daemon.
 
 A Chrome extension shows what the agent did next to the page, in Chrome, Chromium, Brave or
 Edge: each action with its time, errors, blocked sites and denials marked, and the tokens
-spent. It reads open-eyes' own logs and never runs commands.
+spent, and the browser open-eyes would drive. It reads open-eyes' own logs and never runs
+commands.
 
 1. Run `open-eyes extension install`. It lets the extension read open-eyes' activity and
    prints the folder the extension is in.

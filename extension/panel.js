@@ -34,8 +34,8 @@ function item(entry) {
 }
 
 function render(reply) {
-  if (reply.browser) status(`Connected: ${reply.browser}`, true);
-  else status("Not connected: open-eyes is not driving a browser");
+  if (reply.browser) status(`Browser for the agent: ${reply.browser}`, true);
+  else status("Not connected: no browser for the agent is running");
   $("actions").textContent = number.format(reply.actions);
   $("tokens").textContent = number.format(reply.tokens);
   const entries = JSON.stringify(reply.entries);
@@ -49,6 +49,9 @@ function connect() {
   port.onMessage.addListener(render);
   port.onDisconnect.addListener(() => {
     status('The open-eyes helper is not installed or stopped: run "open-eyes extension install"');
+    $("actions").textContent = $("tokens").textContent = "–";
+    $("log").replaceChildren();
+    shown = "";
     port = undefined;
     setTimeout(connect, 3000);
   });

@@ -69,6 +69,8 @@ test("something else answering on the port does not stop the panel", async () =>
   process.env.OPEN_EYES_PORT = String((server.address() as AddressInfo).port);
   try {
     assert.equal((await activity()).browser, null);
+    process.env.OPEN_EYES_PORT = "not-a-port";
+    assert.equal((await activity()).browser, null);
   } finally {
     process.env.OPEN_EYES_PORT = "9";
     server.close();

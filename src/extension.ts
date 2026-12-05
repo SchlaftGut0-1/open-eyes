@@ -65,7 +65,7 @@ export async function activity(): Promise<Activity> {
     outcome,
     detail: short(detail),
   }));
-  const reply: Activity = { browser: short((await agentBrowser()) ?? undefined) ?? null, entries, ...readTotals() };
+  const reply: Activity = { browser: short((await agentBrowser().catch(() => null)) ?? undefined) ?? null, entries, ...readTotals() };
   while (encodeMessage(reply).length > MAX_REPLY_BYTES && reply.entries.length) reply.entries.shift();
   return reply;
 }
