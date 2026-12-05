@@ -461,11 +461,11 @@ export class Page {
       const box = await this.#locate(backendNodeId, ref, frame);
       const x = box.x + box.width / 2;
       const y = box.y + box.height / 2;
+      const submits = this.#policy.confirm === "risky" && (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
+      const control = await this.#riskyControl(backendNodeId, frame);
       await this.#announce({ label: `${verb} ${label}`, x, y, busy: true });
       // A right click opens a menu; the other two act like a click.
       if (how !== "right") {
-        const submits = this.#policy.confirm === "risky" && (await this.#callOn(backendNodeId, frame, CLICK_SUBMITS_RISKY_FORM)) === true;
-        const control = await this.#riskyControl(backendNodeId, frame);
         const on = control && control !== label ? ` on ${control}` : "";
         await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
       }
