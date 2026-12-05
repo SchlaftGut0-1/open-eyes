@@ -251,10 +251,14 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     }
   });
 
+  test("launch keeps to the browser already on the port, which the other commands use", async () => {
+    assert.match(await cliWith({ OPEN_EYES_BROWSER: "" }, "launch"), /browser already running on port/);
+  });
+
   test("connect drives a browser through the daemon, and disconnect stops it", async () => {
     const endpoint = (await browserVersion(port))!.webSocketDebuggerUrl;
     assert.match(await cli("connect", "--endpoint", endpoint), /connected to .*Chrome/);
-    const { daemonPid } = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "state.json"), "utf8"));
+    const daemonPid = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "shared", "daemonPid.json"), "utf8")).value;
     assert.ok(daemonPid > 0);
     try {
       assert.match(await cli("status"), /connected through the open-eyes daemon/);

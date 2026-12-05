@@ -50,7 +50,9 @@ All notable changes to open-eyes are documented here. The format follows
 ### Fixed
 
 - Two commands in different spaces saving at the same moment no longer lose one's change
-  to the shared browser connection (#248).
+  to the shared browser connection: each shared setting has its own file (#248, #252).
+- `launch` keeps to a browser already running on the port instead of opening open-eyes
+  Browser next to it, which the other commands would not have used (#252).
 - In open-eyes Browser, handing control back to the agent updates the frame at once, so a
   question that follows shows up (#248).
 - open-eyes now runs its whole test suite on macOS and Windows too, which found these (#26):

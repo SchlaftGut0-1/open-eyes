@@ -37,7 +37,8 @@ test("spaces keep their own windows and never undo each other's shared changes",
   inSpace("a", () => saveState({ ...other, daemonPid: undefined, targetId: TARGET(2) }));
   saveState({ ...main, targetId: TARGET(3) });
 
-  assert.equal(JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8")).daemonPid, undefined);
+  assert.equal(loadState().daemonPid, undefined);
+  assert.equal(loadState().port, 9333, "a field written before 0.7.0 is still read");
   assert.equal(loadState().targetId, TARGET(3));
   assert.equal(inSpace("a", () => loadState()).targetId, TARGET(2));
 });
@@ -64,10 +65,10 @@ test("commands in two spaces saving the shared state at once keep both changes",
       stdio: "inherit",
     });
   for (let round = 0; round < 10; round++) {
-    const writers = [loop("a", "daemonPid: 1000 + i"), loop("b", `showTokens: i % 2 === ${round % 2} || undefined`)];
-    assert.deepEqual(await Promise.all(writers.map((writer) => once(writer, "exit"))), [[0, null], [0, null]]);
-    const { daemonPid, showTokens } = loadState();
-    assert.deepEqual({ daemonPid, showTokens }, { daemonPid: 1300, showTokens: round % 2 === 0 || undefined }, `round ${round}`);
+    const writers = [loop("a", "daemonPid: 1000 + i"), loop("b", `showTokens: i % 2 === ${round % 2} || undefined`), loop("c", `port: 2000 + i + ${round}`)];
+    assert.deepEqual(await Promise.all(writers.map((writer) => once(writer, "exit"))), [[0, null], [0, null], [0, null]]);
+    const { daemonPid, showTokens, port } = loadState();
+    assert.deepEqual({ daemonPid, showTokens, port }, { daemonPid: 1300, showTokens: round % 2 === 0 || undefined, port: 2300 + round }, `round ${round}`);
   }
 });
 
