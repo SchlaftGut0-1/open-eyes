@@ -54,7 +54,7 @@ export function resetUsage(): void {
   rmSync(totalsFile, { force: true });
 }
 
-function readTotals(): Totals {
+export function readTotals(): Totals {
   try {
     const { tokens, actions } = JSON.parse(readFileSync(totalsFile, "utf8")) as Totals;
     if (Number.isInteger(tokens) && Number.isInteger(actions)) return { tokens, actions };

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>open-eyes</title>
+<link rel="stylesheet" href="panel.css">
+<header>
+  <img src="icon-48.png" alt="">
+  <div>
+    <h1>open-eyes</h1>
+    <p id="status" role="status">Connecting…</p>
+  </div>
+</header>
+<section class="totals" aria-label="Since the last usage reset">
+  <div><b id="actions">–</b><span>actions</span></div>
+  <div><b id="tokens">–</b><span>tokens</span></div>
+</section>
+<h2>What the agent did</h2>
+<ol id="log" aria-live="polite"></ol>
+<p id="empty" hidden>Nothing yet. Actions show up here as the agent works.</p>
+<script src="panel.js"></script>
+</html>

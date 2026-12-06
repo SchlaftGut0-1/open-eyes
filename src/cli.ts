@@ -19,6 +19,7 @@ import {
 } from "./browser.ts";
 import { need, takeFlag, takeNumber, takeOption, takeTarget, takeTimeout } from "./args.ts";
 import { audit, readAudit } from "./audit.ts";
+import { extensionDir, installHost, runPanelHost, uninstallHost } from "./extension.ts";
 import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
@@ -142,6 +143,12 @@ Token usage
   usage [--limit <n>]    Tokens each recent command cost the agent (estimated)
   usage show|hide        Show or hide the token counter in the agent window
   usage reset            Start counting from zero
+
+Chrome extension (a side panel with what the agent did, in Chrome, Chromium, Brave or Edge)
+  extension install      Let the extension read open-eyes' activity, and print the
+                         folder to load it from at chrome://extensions (Developer mode,
+                         Load unpacked)
+  extension uninstall    Remove what install added
 
 Environment
   OPEN_EYES_PORT         Remote debugging port (default 9222)
@@ -388,6 +395,23 @@ async function main(argv: string[]): Promise<void> {
       const entries = readAudit(limit);
       return print(entries.length ? entries.join("\n") : "no actions recorded yet");
     }
+    case "extension": {
+      const action = args[0];
+      if (action === "install") {
+        const browsers = installHost();
+        if (!browsers.length) throw new Error("no Chrome, Chromium, Brave or Edge found for this user");
+        return print(
+          [`the extension can now read open-eyes' activity in: ${browsers.join(", ")}`, `load it from ${extensionDir} at chrome://extensions (Developer mode, Load unpacked)`].join("\n"),
+        );
+      }
+      if (action === "uninstall") {
+        const browsers = uninstallHost();
+        return print(browsers.length ? `removed from: ${browsers.join(", ")}; remove the extension itself at chrome://extensions` : "nothing to remove");
+      }
+      throw new Error("usage: open-eyes extension install|uninstall");
+    }
+    case "__panel-host": // Started by the browser for the extension; not for direct use.
+      return runPanelHost();
     case "__daemon": // Started by "connect"; not for direct use.
       return runDaemon(need(args[0], "__daemon <ws-url>"), socketPath);
     case "__dialogs": // Started by page commands; not for direct use.

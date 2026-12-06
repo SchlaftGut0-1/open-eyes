@@ -40,5 +40,8 @@ signatures.
   asks for approval only with `open-eyes policy confirm always`.
 - open-eyes connects to the browser's remote debugging port on `127.0.0.1`. Anything
   that can reach that port can control the browser; do not expose it to a network.
+- The Chrome extension reads open-eyes' audit log and token totals through a native
+  messaging host that only the extension's ID may start. The host never runs commands, and
+  it closes on a request larger than the panel sends.
 - Scripts passed to `open-eyes run` execute with your user's permissions, the same as
   any command your agent runs in a terminal.
