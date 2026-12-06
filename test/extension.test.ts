@@ -63,6 +63,17 @@ test("the panel reads only the end of a long log", async () => {
   assert.ok(readAuditEntries(30, 300).every((e) => e.action.startsWith("step ")), "a line cut by the start is dropped");
 });
 
+test("a log that cannot be read is reported, not shown as empty", { skip: process.platform === "win32" && "file modes" }, async () => {
+  const { chmodSync } = await import("node:fs");
+  chmodSync(join(stateDir, "audit.log"), 0);
+  try {
+    const reply = await activity();
+    if (process.getuid?.() !== 0) assert.match(reply.error ?? "", /could not read the audit log/);
+  } finally {
+    chmodSync(join(stateDir, "audit.log"), 0o600);
+  }
+});
+
 test("something else answering on the port does not stop the panel", async () => {
   const server = createServer((_, response) => response.end("{}"));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

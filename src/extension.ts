@@ -50,6 +50,7 @@ export function messageReader(onMessage: (message: unknown) => void): (chunk: Bu
 
 export type Activity = {
   browser: string | null;
+  error?: string;
   entries: { time: string; action: string; target?: string; outcome: string; detail?: string }[];
   tokens: number;
   actions: number;
@@ -58,14 +59,21 @@ export type Activity = {
 const short = (text?: string) => (text && text.length > FIELD_CHARS ? `${text.slice(0, FIELD_CHARS)}…` : text);
 
 export async function activity(): Promise<Activity> {
-  const entries = readAuditEntries(ENTRIES).map(({ time, action, target, outcome, detail }) => ({
+  let recorded: ReturnType<typeof readAuditEntries> = [];
+  let error: string | undefined;
+  try {
+    recorded = readAuditEntries(ENTRIES);
+  } catch (failure) {
+    error = `could not read the audit log: ${(failure as Error).message}`;
+  }
+  const entries = recorded.map(({ time, action, target, outcome, detail }) => ({
     time,
     action,
     target: short(target),
     outcome,
     detail: short(detail),
   }));
-  const reply: Activity = { browser: short((await agentBrowser().catch(() => null)) ?? undefined) ?? null, entries, ...readTotals() };
+  const reply: Activity = { browser: short((await agentBrowser().catch(() => null)) ?? undefined) ?? null, entries, ...readTotals(), ...(error && { error: short(error) }) };
   while (encodeMessage(reply).length > MAX_REPLY_BYTES && reply.entries.length) reply.entries.shift();
   return reply;
 }

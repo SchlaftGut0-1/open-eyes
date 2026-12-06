@@ -62,8 +62,9 @@ export function readAuditEntries(limit: number, tailBytes = 256 * 1024): (AuditE
     } finally {
       closeSync(file);
     }
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
   return lines.slice(-limit).flatMap((line) => {
     try {
