@@ -75,6 +75,18 @@ test("a log that cannot be read is reported, not shown as empty", { skip: proces
   }
 });
 
+test("a damaged usage record does not stop the panel", async () => {
+  const { writeFileSync, rmSync } = await import("node:fs");
+  rmSync(join(stateDir, "usage-totals.json"), { force: true });
+  writeFileSync(join(stateDir, "usage.log"), 'null\n{"tokens":5}\n');
+  try {
+    assert.equal((await activity()).tokens, 5);
+  } finally {
+    rmSync(join(stateDir, "usage.log"));
+    writeFileSync(join(stateDir, "usage-totals.json"), JSON.stringify({ tokens: 1234, actions: 7 }));
+  }
+});
+
 test("something else answering on the port does not stop the panel", async () => {
   const server = createServer((_, response) => response.end("{}"));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
