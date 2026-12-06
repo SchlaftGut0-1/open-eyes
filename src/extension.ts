@@ -5,7 +5,7 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAuditEntries } from "./audit.ts";
 import { appEndpoint, browserVersion } from "./browser.ts";
-import { isAlive, loadState, stateDir } from "./state.ts";
+import { isAlive, loadState, profileDir, stateDir } from "./state.ts";
 import { readTotals } from "./usage.ts";
 
 /** The native messaging host the side panel talks to. Chrome allows lower case, digits, dots and "_". */
@@ -115,6 +115,13 @@ const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function installHost(): string[] {
   if (process.platform === "win32") throw new Error("the open-eyes extension does not support Windows yet");
+  const browsers = hostDirs().filter((dir) => existsSync(dir));
+  registerHost(browsers);
+  return browsers;
+}
+
+/** Lets the extension's panel start the host from each of these browser folders. */
+export function registerHost(browserDirs: string[]): void {
   const { key } = JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8")) as { key: string };
   // Chrome starts the host with its own environment: keep the state folder this open-eyes uses.
   const env = process.env.XDG_STATE_HOME ? `XDG_STATE_HOME=${quote(process.env.XDG_STATE_HOME)} ` : "";
@@ -128,16 +135,14 @@ export function installHost(): string[] {
     type: "stdio",
     allowed_origins: [`chrome-extension://${extensionId(key)}/`],
   };
-  const browsers = hostDirs().filter((dir) => existsSync(dir));
-  for (const dir of browsers) {
+  for (const dir of browserDirs) {
     mkdirSync(join(dir, "NativeMessagingHosts"), { recursive: true });
     writeFileSync(join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
   }
-  return browsers;
 }
 
 export function uninstallHost(): string[] {
-  const removed = hostDirs()
+  const removed = [...hostDirs(), profileDir]
     .map((dir) => join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`))
     .filter((file) => existsSync(file));
   for (const file of removed) rmSync(file);

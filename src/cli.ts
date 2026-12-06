@@ -19,7 +19,7 @@ import {
 } from "./browser.ts";
 import { need, takeFlag, takeNumber, takeOption, takeTarget, takeTimeout } from "./args.ts";
 import { audit, readAudit } from "./audit.ts";
-import { extensionDir, installHost, runPanelHost, uninstallHost } from "./extension.ts";
+import { extensionDir, installHost, registerHost, runPanelHost, uninstallHost } from "./extension.ts";
 import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
@@ -278,7 +278,16 @@ async function main(argv: string[]): Promise<void> {
         if (app === "running") return print("open-eyes Browser is already running");
         if (app === "launched") return print("launched open-eyes Browser");
       }
-      const { binary, alreadyRunning } = await launch(state.port, { headless });
+      // The side panel comes with a visible browser; Google Chrome ignores --load-extension, Chromium takes it.
+      const withPanel = !headless && process.platform !== "win32" && !(await browserVersion(state.port));
+      if (withPanel) {
+        try {
+          registerHost([profileDir]);
+        } catch {
+          // The panel is optional: the browser still starts without its helper.
+        }
+      }
+      const { binary, alreadyRunning } = await launch(state.port, { headless, extension: withPanel ? extensionDir : undefined });
       saveState(state);
       print(
         alreadyRunning

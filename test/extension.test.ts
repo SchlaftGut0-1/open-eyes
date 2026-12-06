@@ -13,8 +13,9 @@ import { fileURLToPath } from "node:url";
 const root = mkdtempSync(join(tmpdir(), "open-eyes-extension-"));
 process.env.XDG_STATE_HOME = join(root, "state");
 process.env.XDG_CONFIG_HOME = join(root, "config");
+process.env.XDG_DATA_HOME = join(root, "data");
 process.env.OPEN_EYES_PORT = "9"; // Nothing listens there: no browser.
-const { activity, encodeMessage, extensionDir, extensionId, installHost, MAX_REPLY_BYTES, messageReader, uninstallHost } = await import("../src/extension.ts");
+const { activity, encodeMessage, extensionDir, extensionId, installHost, MAX_REPLY_BYTES, messageReader, registerHost, uninstallHost } = await import("../src/extension.ts");
 const stateDir = join(root, "state", "open-eyes");
 
 test("the extension's ID comes from the key in its manifest, as Chrome computes it", () => {
@@ -100,13 +101,15 @@ test("the host answers the panel over stdin and stdout", async () => {
   assert.deepEqual(await once(host, "exit"), [0, null]);
 });
 
-test("install registers the host only with the browsers this user has, and uninstall removes it", { skip: process.platform !== "linux" && "the folders are checked on Linux" }, () => {
+test("install registers the host only with the browsers this user has, and uninstall removes it", { skip: process.platform !== "linux" && "the folders are checked on Linux" }, async () => {
   mkdirSync(join(root, "config", "chromium"), { recursive: true });
   assert.deepEqual(installHost(), [join(root, "config", "chromium")]);
   const manifest = JSON.parse(readFileSync(join(root, "config", "chromium", "NativeMessagingHosts", "com.openeyes.panel.json"), "utf8"));
   assert.deepEqual(manifest.allowed_origins, ["chrome-extension://mmnldkbgfnkjhhlacemfcglgabkefede/"]);
   assert.match(readFileSync(manifest.path, "utf8"), /^#!\/bin\/sh\nXDG_STATE_HOME='[^']+' exec '[^']+' '[^']+\/src\/cli\.ts' '__panel-host'\n$/);
   assert.ok(!existsSync(join(root, "config", "google-chrome")));
-  assert.deepEqual(uninstallHost(), [join(root, "config", "chromium")]);
+  const { profileDir } = await import("../src/state.ts");
+  registerHost([profileDir]);
+  assert.deepEqual(uninstallHost(), [join(root, "config", "chromium"), profileDir], "also the open-eyes profile, where launch registers it");
   assert.ok(!existsSync(manifest.path));
 });
