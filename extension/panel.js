@@ -41,7 +41,8 @@ function render(reply) {
   const entries = JSON.stringify(reply.entries);
   if (entries !== shown) $("log").replaceChildren(...reply.entries.toReversed().map(item)); // Keeps a selection while nothing changed.
   shown = entries;
-  $("empty").textContent = reply.error ?? "Nothing yet. Actions show up here as the agent works.";
+  const note = reply.error ?? "Nothing yet. Actions show up here as the agent works.";
+  if ($("empty").textContent !== note) $("empty").textContent = note;
   $("empty").hidden = reply.entries.length > 0 && !reply.error;
 }
 

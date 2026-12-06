@@ -80,7 +80,7 @@ export async function activity(): Promise<Activity> {
 
 async function agentBrowser(): Promise<string | null> {
   const state = loadState();
-  if (state.daemonPid && isAlive(state.daemonPid)) return "your everyday browser";
+  if (state.daemonPid) return isAlive(state.daemonPid) ? "your everyday browser" : null; // As commands do: reconnect first.
   // The panel asks every second, so it never waits long on a slow browser.
   const version = await browserVersion(state.port, AbortSignal.timeout(2000)).catch(() => undefined);
   if (version) return `${version.Browser} on port ${state.port}`;
