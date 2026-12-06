@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { stateDir } from "./state.ts";
 
@@ -47,6 +47,32 @@ export function audit(entry: AuditEntry): void {
   } catch {
     // Auditing must never break the action itself.
   }
+}
+
+export function readAuditEntries(limit: number, tailBytes = 256 * 1024): (AuditEntry & { time: string })[] {
+  let lines: string[];
+  try {
+    const file = openSync(auditFile, "r");
+    try {
+      const { size } = fstatSync(file);
+      const start = Math.max(0, size - tailBytes);
+      const tail = Buffer.alloc(size - start);
+      readSync(file, tail, 0, tail.length, start);
+      lines = tail.toString("utf8").split("\n").slice(start > 0 ? 1 : 0).filter(Boolean);
+    } finally {
+      closeSync(file);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return lines.slice(-limit).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** The last `limit` entries, one readable line each. */

@@ -6,6 +6,15 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+### Added
+
+- A Chrome extension with a side panel that shows what the agent did, with errors, blocks
+  and denials marked, and the tokens spent. `open-eyes extension install` lets it read
+  open-eyes' activity; load it from the folder it prints. `launch` loads it by itself in
+  Chromium; Google Chrome does not allow it. Linux and macOS (#173).
+
 ## [0.7.0] - 2026-12-05
 
 ### Security
@@ -394,7 +403,8 @@ cost 11,423 tokens now costs 5,121.
   `eval`, multi-step `run` scripts, a live overlay showing each action, and an agent
   skill.
 
-[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.4.2...v0.5.0

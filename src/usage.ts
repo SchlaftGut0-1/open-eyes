@@ -54,7 +54,7 @@ export function resetUsage(): void {
   rmSync(totalsFile, { force: true });
 }
 
-function readTotals(): Totals {
+export function readTotals(): Totals {
   try {
     const { tokens, actions } = JSON.parse(readFileSync(totalsFile, "utf8")) as Totals;
     if (Number.isInteger(tokens) && Number.isInteger(actions)) return { tokens, actions };
@@ -62,7 +62,7 @@ function readTotals(): Totals {
     // Missing (a log from before this file existed) or damaged: count the log once.
   }
   const entries = readUsage();
-  return { tokens: entries.reduce((sum, e) => sum + e.tokens, 0), actions: entries.length };
+  return { tokens: entries.reduce((sum, e) => sum + (Number.isInteger(e?.tokens) ? e.tokens : 0), 0), actions: entries.length };
 }
 
 const n = (value: number) => value.toLocaleString("en-US");
