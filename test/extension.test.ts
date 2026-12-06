@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 const root = mkdtempSync(join(tmpdir(), "open-eyes-extension-"));
 process.env.XDG_STATE_HOME = join(root, "state");
 process.env.XDG_CONFIG_HOME = join(root, "config");
+process.env.XDG_DATA_HOME = join(root, "data");
 process.env.OPEN_EYES_PORT = "9"; // Nothing listens there: no browser.
 const { activity, encodeMessage, extensionDir, extensionId, installHost, MAX_REPLY_BYTES, messageReader, registerHost, uninstallHost } = await import("../src/extension.ts");
 const stateDir = join(root, "state", "open-eyes");
