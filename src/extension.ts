@@ -59,6 +59,7 @@ export type Activity = {
 const short = (text?: string) => (text && text.length > FIELD_CHARS ? `${text.slice(0, FIELD_CHARS)}…` : text);
 
 export async function activity(): Promise<Activity> {
+  const browser = short((await agentBrowser().catch(() => null)) ?? undefined) ?? null;
   let recorded: ReturnType<typeof readAuditEntries> = [];
   let error: string | undefined;
   try {
@@ -73,7 +74,7 @@ export async function activity(): Promise<Activity> {
     outcome,
     detail: short(detail),
   }));
-  const reply: Activity = { browser: short((await agentBrowser().catch(() => null)) ?? undefined) ?? null, entries, ...readTotals(), ...(error && { error: short(error) }) };
+  const reply: Activity = { browser, entries, ...readTotals(), ...(error && { error: short(error) }) };
   while (encodeMessage(reply).length > MAX_REPLY_BYTES && reply.entries.length) reply.entries.shift();
   return reply;
 }
