@@ -283,8 +283,8 @@ async function main(argv: string[]): Promise<void> {
       if (withPanel) {
         try {
           registerHost([profileDir]);
-        } catch {
-          // The panel is optional: the browser still starts without its helper.
+        } catch (error) {
+          console.error(`the side panel will not work: could not register its helper: ${(error as Error).message}`);
         }
       }
       const { binary, alreadyRunning } = await launch(state.port, { headless, extension: withPanel ? extensionDir : undefined });
