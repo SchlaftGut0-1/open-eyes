@@ -184,7 +184,7 @@ export async function browserVersion(port: number, signal?: AbortSignal): Promis
 /** Starts a browser with its own open-eyes profile and remote debugging on `port`. */
 export async function launch(
   port: number,
-  { headless = false } = {},
+  { headless = false, extension }: { headless?: boolean; extension?: string } = {},
 ): Promise<{ binary: string; alreadyRunning: boolean }> {
   if (await browserVersion(port)) return { binary: "", alreadyRunning: true };
   const binary = findBrowser();
@@ -198,6 +198,7 @@ export async function launch(
     "--no-default-browser-check",
   ];
   if (headless) args.push("--headless=new");
+  if (extension) args.push(`--load-extension=${extension}`);
   const child = spawn(binary, args, { detached: true, stdio: "ignore" });
   let spawnError: Error | undefined;
   child.once("error", (error) => (spawnError = error));

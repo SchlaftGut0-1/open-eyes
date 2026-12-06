@@ -10,7 +10,8 @@ All notable changes to open-eyes are documented here. The format follows
 
 - A Chrome extension with a side panel that shows what the agent did, with errors, blocks
   and denials marked, and the tokens spent. `open-eyes extension install` lets it read
-  open-eyes' activity; load it from the folder it prints. Linux and macOS (#173).
+  open-eyes' activity; load it from the folder it prints. `launch` loads it by itself in
+  Chromium; Google Chrome does not allow it. Linux and macOS (#173).
 
 ## [0.7.0] - 2026-12-05
 

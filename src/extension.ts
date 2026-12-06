@@ -115,6 +115,13 @@ const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function installHost(): string[] {
   if (process.platform === "win32") throw new Error("the open-eyes extension does not support Windows yet");
+  const browsers = hostDirs().filter((dir) => existsSync(dir));
+  registerHost(browsers);
+  return browsers;
+}
+
+/** Lets the extension's panel start the host from each of these browser folders. */
+export function registerHost(browserDirs: string[]): void {
   const { key } = JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8")) as { key: string };
   // Chrome starts the host with its own environment: keep the state folder this open-eyes uses.
   const env = process.env.XDG_STATE_HOME ? `XDG_STATE_HOME=${quote(process.env.XDG_STATE_HOME)} ` : "";
@@ -128,12 +135,10 @@ export function installHost(): string[] {
     type: "stdio",
     allowed_origins: [`chrome-extension://${extensionId(key)}/`],
   };
-  const browsers = hostDirs().filter((dir) => existsSync(dir));
-  for (const dir of browsers) {
+  for (const dir of browserDirs) {
     mkdirSync(join(dir, "NativeMessagingHosts"), { recursive: true });
     writeFileSync(join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
   }
-  return browsers;
 }
 
 export function uninstallHost(): string[] {

@@ -99,6 +99,8 @@ commands.
    folder.
 3. Click the open-eyes eye in the toolbar to open the panel.
 
+`open-eyes launch` does this by itself when it opens Chromium: click the eye. Google Chrome
+does not let a command load an extension, so there load it as above.
 `open-eyes extension uninstall` removes what install added. Linux and macOS for now.
 
 ## open-eyes Browser (in progress)
