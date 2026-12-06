@@ -35,7 +35,7 @@ function item(entry) {
 
 function render(reply) {
   if (reply.browser) status(`Browser for the agent: ${reply.browser}`, true);
-  else status("Not connected: no browser for the agent is running");
+  else status("No browser for the agent found");
   $("actions").textContent = number.format(reply.actions);
   $("tokens").textContent = number.format(reply.tokens);
   const entries = JSON.stringify(reply.entries);

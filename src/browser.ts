@@ -165,10 +165,10 @@ export function findBrowser(): string | undefined {
   return [...MAC_BROWSERS, ...installed].find((path) => existsSync(path));
 }
 
-export async function browserVersion(port: number): Promise<BrowserVersion | undefined> {
+export async function browserVersion(port: number, signal?: AbortSignal): Promise<BrowserVersion | undefined> {
   let version: BrowserVersion;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal });
     if (!response.ok) return undefined;
     version = (await response.json()) as BrowserVersion;
   } catch {

@@ -73,7 +73,8 @@ export async function activity(): Promise<Activity> {
 async function agentBrowser(): Promise<string | null> {
   const state = loadState();
   if (state.daemonPid && isAlive(state.daemonPid)) return "your everyday browser";
-  const version = await browserVersion(state.port).catch(() => undefined);
+  // The panel asks every second, so it never waits long on a slow browser.
+  const version = await browserVersion(state.port, AbortSignal.timeout(2000)).catch(() => undefined);
   if (version) return `${version.Browser} on port ${state.port}`;
   return (await appEndpoint()) ? "open-eyes Browser" : null;
 }
