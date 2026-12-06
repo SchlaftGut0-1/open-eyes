@@ -279,8 +279,14 @@ async function main(argv: string[]): Promise<void> {
         if (app === "launched") return print("launched open-eyes Browser");
       }
       // The side panel comes with a visible browser; Google Chrome ignores --load-extension, Chromium takes it.
-      const withPanel = !headless && process.platform !== "win32";
-      if (withPanel) registerHost([profileDir]);
+      const withPanel = !headless && process.platform !== "win32" && !(await browserVersion(state.port));
+      if (withPanel) {
+        try {
+          registerHost([profileDir]);
+        } catch {
+          // The panel is optional: the browser still starts without its helper.
+        }
+      }
       const { binary, alreadyRunning } = await launch(state.port, { headless, extension: withPanel ? extensionDir : undefined });
       saveState(state);
       print(

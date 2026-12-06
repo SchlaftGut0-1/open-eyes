@@ -5,7 +5,7 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAuditEntries } from "./audit.ts";
 import { appEndpoint, browserVersion } from "./browser.ts";
-import { isAlive, loadState, stateDir } from "./state.ts";
+import { isAlive, loadState, profileDir, stateDir } from "./state.ts";
 import { readTotals } from "./usage.ts";
 
 /** The native messaging host the side panel talks to. Chrome allows lower case, digits, dots and "_". */
@@ -142,7 +142,7 @@ export function registerHost(browserDirs: string[]): void {
 }
 
 export function uninstallHost(): string[] {
-  const removed = hostDirs()
+  const removed = [...hostDirs(), profileDir]
     .map((dir) => join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`))
     .filter((file) => existsSync(file));
   for (const file of removed) rmSync(file);
