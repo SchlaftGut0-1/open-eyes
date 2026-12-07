@@ -1,11 +1,12 @@
 --- a/ui/gfx/linux/fontconfig_util.cc
 +++ b/ui/gfx/linux/fontconfig_util.cc
-@@ -6,16 +6,18 @@
+@@ -6,16 +6,19 @@
  
  #include <fontconfig/fontconfig.h>
  
 +#include "base/base_paths.h"
  #include "base/check_op.h"
++#include "base/command_line.h"
  #include "base/environment.h"
 +#include "base/files/file_path.h"
  #include "base/memory/raw_ptr.h"
@@ -20,13 +21,15 @@
  #include "base/files/file_util.h"
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
-@@ -61,6 +63,14 @@
+@@ -61,6 +64,16 @@
      // being used (see http://crbug.com/1004254).
      fc_config_ = FcConfigGetCurrent();
      FcConfigReference(fc_config_);
 +#if BUILDFLAG(IS_LINUX)
++    // Sandboxed processes cannot look up the executable's path.
 +    base::FilePath exe_dir;
-+    if (base::PathService::Get(base::DIR_EXE, &exe_dir)) {
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("type") &&
++        base::PathService::Get(base::DIR_EXE, &exe_dir)) {
 +      const base::FilePath fonts = exe_dir.Append(FILE_PATH_LITERAL("fonts"));
 +      FcConfigAppFontAddDir(
 +          fc_config_, reinterpret_cast<const FcChar8*>(fonts.value().c_str()));
