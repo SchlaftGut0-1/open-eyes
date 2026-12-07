@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -29,6 +29,7 @@ const env = {
   OPEN_EYES_PORT: String(9900 + Math.floor(Math.random() * 90)),
   OPEN_EYES_SLOWMO: "0",
   OPEN_EYES_CONFIRM: "never",
+  HOME: root,
   XDG_STATE_HOME: join(root, "state"),
   XDG_DATA_HOME: join(root, "data"),
   XDG_CONFIG_HOME: join(root, "config"),
@@ -84,6 +85,37 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
 
   test("the socket is private", () => {
     assert.equal(statSync(socket).mode & 0o777, 0o600);
+  });
+
+  test("a message larger than 16 MiB closes the connection", { timeout: 10_000 }, async () => {
+    const connection = createConnection(socket);
+    const closed = new Promise((resolve) => connection.once("close", resolve));
+    connection.on("error", () => {});
+    connection.write("x".repeat((16 << 20) + 1));
+    await closed;
+  });
+
+  test("the agent's downloads go where the user's do, and it cannot send them elsewhere", async () => {
+    const server = createServer((request, response) => {
+      if (request.url === "/file") return response.end("hello from open-eyes");
+      response.setHeader("content-type", "text/html");
+      response.end(request.url === "/child" ? `<a href="/file" download="notes.txt">Download notes</a>` : `<iframe src="/child"></iframe>`);
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const cdp = await CDP.connect(`unix:${socket}`);
+    try {
+      await cli("open", `http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+      const line = (await cli("snapshot")).split("\n").find((l) => l.includes("Download notes")) ?? "";
+      const saved = (await cli("click", line.match(/@\d+$/)?.[0] ?? "")).match(/\ndownloaded (.+)$/)?.[1] ?? "";
+      assert.equal(dirname(saved), join(env.HOME, "Downloads"), "a download from a frame of the agent's tab is reported");
+      assert.equal(readFileSync(saved, "utf8"), "hello from open-eyes");
+      const elsewhere = /open-eyes Browser saves downloads where the user chose/;
+      await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: root }), elsewhere);
+      await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "default", browserContextId: "0".repeat(32) }), elsewhere);
+    } finally {
+      cdp.close();
+      server.close();
+    }
   });
 
   test("the agent reports its steps and cannot act once it hands control to the user", async () => {

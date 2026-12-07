@@ -1174,33 +1174,42 @@ export class Page {
   }
 
   /**
-   * Routes downloads to DOWNLOADS_DIR while an action runs. The returned function waits for a
-   * download the action started, saves it under its suggested name (made unique) and puts
-   * the browser's download behavior back to normal, so the user's own downloads are untouched.
+   * Runs an action and reports the file it downloads, and puts the browser's download behavior back however it ends.
+   * open-eyes Browser saves downloads where the user chose; other browsers save them to DOWNLOADS_DIR.
    */
-  /** Runs an action with downloads saved to DOWNLOADS_DIR, and puts the browser's download behavior back however it ends. */
   async #withDownloads(entry: AuditEntry, run: () => Promise<string>): Promise<string> {
     let began: { guid: string; name: string } | undefined;
     let state: string | undefined;
+    let filePath: string | undefined;
     const stopBegin = this.#cdp.on("Browser.downloadWillBegin", (p) => (began ??= { guid: p.guid, name: p.suggestedFilename }));
     const stopProgress = this.#cdp.on("Browser.downloadProgress", (p) => {
-      if (began && p.guid === began.guid && p.state !== "inProgress") state = p.state;
+      if (began && p.guid === began.guid && p.state !== "inProgress") ({ state, filePath } = p);
     });
     try {
-      mkdirSync(DOWNLOADS_DIR, { recursive: true });
-      await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
+      if (this.#browserDecides) {
+        await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
+      } else {
+        mkdirSync(DOWNLOADS_DIR, { recursive: true });
+        await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
+      }
       const result = await run();
       if (!began) return result;
       const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
       while (!state && Date.now() < deadline) await sleep(100);
-      if (state !== "completed") return `${result}\nthe download of ${began.name} did not finish (${state ?? "timed out"})`;
-      // allowAndName saves under the download's id; give it its real name without overwriting.
-      const name = basename(began.name) || "download";
-      let saved = join(DOWNLOADS_DIR, name);
-      for (let n = 1; existsSync(saved); n++) {
-        saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
+      if (state !== "completed") {
+        const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it" : "timed out");
+        return `${result}\nthe download of ${began.name} did not finish (${why})`;
       }
-      renameSync(join(DOWNLOADS_DIR, began.guid), saved);
+      let saved = filePath ?? began.name;
+      if (!this.#browserDecides) {
+        // allowAndName saves the file under the download's guid.
+        const name = basename(began.name) || "download";
+        saved = join(DOWNLOADS_DIR, name);
+        for (let n = 1; existsSync(saved); n++) {
+          saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
+        }
+        renameSync(join(DOWNLOADS_DIR, began.guid), saved);
+      }
       entry.target += ` (downloaded ${basename(saved)})`;
       return `${result}\ndownloaded ${saved}`;
     } finally {
