@@ -21,13 +21,32 @@
  #include "chrome/common/chrome_paths.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/devtools_agent_host.h"
-@@ -199,6 +201,38 @@
+@@ -199,6 +201,57 @@
    return method + " is not available in open-eyes Browser";
  }
  
-+bool BlockedWhileUserInControl(const std::string& method) {
-+  return method.starts_with("Input.") || method == "Page.navigate" ||
-+         method == "Page.reload" || method == "Page.navigateToHistoryEntry";
++constexpr char kUserInControl[] = "the user has taken control";
++
++bool UserInControl(const std::string* target_id) {
++  return target_id && IsAgentTarget(target_id) &&
++         AgentHub::Get().OwnerOf(*target_id) == AgentHub::Owner::kUser;
++}
++
++bool AllowedWhileUserInControl(const std::string& method) {
++  static constexpr std::string_view kWhileUserInControl[] = {
++      "Accessibility.enable",       "Accessibility.getFullAXTree",
++      "Accessibility.getPartialAXTree", "DOM.describeNode",
++      "DOM.enable",                 "DOM.getBoxModel",
++      "DOM.getDocument",            "DOM.getFrameOwner",
++      "DOM.querySelectorAll",       "DOM.resolveNode",
++      "DOMSnapshot.captureSnapshot", "Emulation.setFocusEmulationEnabled",
++      "Network.enable",
++      "Page.captureScreenshot",     "Page.createIsolatedWorld",
++      "Page.enable",                "Page.getFrameTree",
++      "Runtime.enable",             "Runtime.runIfWaitingForDebugger",
++      "Target.detachFromTarget",    "Target.setAutoAttach",
++  };
++  return std::ranges::contains(kWhileUserInControl, method);
 +}
 +
 +base::expected<AgentHub::Owner, std::string> RunOpenEyesCommand(
@@ -60,7 +79,7 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -259,20 +293,35 @@
+@@ -259,21 +312,47 @@
      if (!id || !method) {
        return;
      }
@@ -90,12 +109,21 @@
      }
 -    if (!command->FindString("sessionId")) {
 +    std::optional<std::string> refusal = Refusal(*method, *command);
-+    if (!refusal && session && BlockedWhileUserInControl(*method)) {
-+      auto it = target_by_session_.find(*session);
-+      if (it != target_by_session_.end() &&
-+          AgentHub::Get().OwnerOf(it->second) == AgentHub::Owner::kUser) {
-+        refusal = "the user has taken control";
++    if (!refusal && session) {
++      auto tab = tab_by_session_.find(*session);
++      if (tab == tab_by_session_.end()) {
++        refusal = "No session with given id found";
++      } else if (UserInControl(&tab->second) &&
++                 !AllowedWhileUserInControl(*method) &&
++                 !EvaluatesInIsolatedWorld(*session, *method, *command)) {
++        refusal = kUserInControl;
 +      }
++    }
++    if (!refusal && !session &&
++        (*method == "Target.closeTarget" ||
++         *method == "Target.activateTarget") &&
++        UserInControl(command->FindStringByDottedPath("params.targetId"))) {
++      refusal = kUserInControl;
 +    }
 +    if (refusal) {
 +      WriteError(*id, *refusal, session);
@@ -103,28 +131,77 @@
 +    }
 +    if (!session) {
        pending_[*id] = *method;
++    } else if (*method == "Page.createIsolatedWorld") {
++      world_requests_.insert({*session, *id});
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
-@@ -320,6 +369,15 @@
+   }
+@@ -291,7 +370,23 @@
+     if (!parsed) {
        return;
      }
-     const std::string* method = parsed->FindString("method");
+-    if (parsed->FindString("sessionId")) {
++    const std::string* method = parsed->FindString("method");
 +    if (method && *method == "Target.attachedToTarget") {
-+      const std::string* session =
-+          parsed->FindStringByDottedPath("params.sessionId");
-+      const std::string* target_id =
-+          parsed->FindStringByDottedPath("params.targetInfo.targetId");
-+      if (session && target_id) {
-+        target_by_session_[*session] = *target_id;
++      MapSessionToTab(parsed->FindString("sessionId"), *parsed);
++    } else if (method && *method == "Target.detachedFromTarget") {
++      if (const std::string* gone =
++              parsed->FindStringByDottedPath("params.sessionId")) {
++        tab_by_session_.erase(*gone);
++        isolated_contexts_.erase(*gone);
 +      }
 +    }
++    if (const std::string* session = parsed->FindString("sessionId")) {
++      std::optional<int> id = parsed->FindInt("id");
++      std::optional<int> context =
++          parsed->FindIntByDottedPath("result.executionContextId");
++      if (id && world_requests_.erase({*session, *id}) && context) {
++        isolated_contexts_[*session].insert(*context);
++      }
+       Write(std::string(text));
+       return;
+     }
+@@ -319,7 +414,6 @@
+       Write(std::string(text));
+       return;
+     }
+-    const std::string* method = parsed->FindString("method");
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -351,12 +409,28 @@
+@@ -351,12 +445,59 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
++  void MapSessionToTab(const std::string* parent, const base::DictValue& event) {
++    const std::string* session =
++        event.FindStringByDottedPath("params.sessionId");
++    const std::string* target_id =
++        event.FindStringByDottedPath("params.targetInfo.targetId");
++    if (!session || !target_id) {
++      return;
++    }
++    if (!parent) {
++      tab_by_session_[*session] = *target_id;
++      return;
++    }
++    auto tab = tab_by_session_.find(*parent);
++    if (tab != tab_by_session_.end()) {
++      tab_by_session_[*session] = tab->second;
++    }
++  }
++
++  bool EvaluatesInIsolatedWorld(const std::string& session,
++                       const std::string& method,
++                       const base::DictValue& command) const {
++    std::optional<int> context =
++        command.FindIntByDottedPath("params.contextId");
++    auto contexts = isolated_contexts_.find(session);
++    return method == "Runtime.evaluate" && context &&
++           contexts != isolated_contexts_.end() &&
++           contexts->second.contains(*context);
++  }
++
 +  void WriteError(int id,
 +                  const std::string& message,
 +                  const std::string* session) {
@@ -146,7 +223,9 @@
    scoped_refptr<DevToolsAgentHost> host_;
    OnClose on_close_;
    std::map<int, std::string> pending_;
-+  std::map<std::string, std::string> target_by_session_;
++  std::map<std::string, std::string> tab_by_session_;
++  std::set<std::pair<std::string, int>> world_requests_;
++  std::map<std::string, std::set<int>> isolated_contexts_;
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  

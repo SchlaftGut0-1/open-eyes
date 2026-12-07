@@ -309,7 +309,7 @@ export class Page {
         (async () => {
           // The agent's window is usually not focused; make the page behave as if it were.
           await this.#send("Emulation.setFocusEmulationEnabled", { enabled: true });
-          await this.#evaluate("1");
+          await this.#evaluateInOverlayWorld("1");
         })(),
         blocked,
       ]);
@@ -386,7 +386,7 @@ export class Page {
       // Single-page apps load an empty shell first, and some sites (Amazon on a cold start)
       // load again right away: wait until the page shows something.
       const deadline = Date.now() + 5000;
-      while (Date.now() < deadline && !(await this.#evaluate(HAS_CONTENT).catch(() => true))) await sleep(100);
+      while (Date.now() < deadline && !(await this.#evaluateInOverlayWorld(HAS_CONTENT).catch(() => true))) await sleep(100);
       await this.#leaveIfBlocked(); // A redirect may have gone somewhere else.
       const current = await this.url();
       await this.#announce({ label: `on ${current}` }, false);
@@ -439,7 +439,7 @@ export class Page {
         if (!body.length) body = [`nothing matches "${options.find}"`];
       }
     }
-    const title = await this.#evaluate("document.title");
+    const title = await this.#evaluateInOverlayWorld("document.title");
     const shown = [...paginate(body, options.limit ?? SNAPSHOT_LIMIT, options.page), ...footer];
     return `url: ${await this.url()}\ntitle: ${JSON.stringify(title)}${header}\n\n${shown.join("\n")}`;
   }
@@ -470,23 +470,21 @@ export class Page {
         const asked = await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
         if (asked) await this.#stillAt(backendNodeId, ref, frame, box);
       }
-      const finishDownload = await this.#watchDownloads();
-      const network = await this.#trackNetwork();
-      await this.#send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-      // A double click is two clicks, the second with clickCount 2, as Chromium needs for dblclick.
-      for (const clickCount of how === "double" ? [1, 2] : [1]) {
-        for (const type of ["mousePressed", "mouseReleased"]) {
-          await this.#send("Input.dispatchMouseEvent", { type, x, y, button: how === "right" ? "right" : "left", clickCount });
+      return this.#withDownloads(entry, async () => {
+        const network = await this.#trackNetwork();
+        await this.#send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        // A double click is two clicks, the second with clickCount 2, as Chromium needs for dblclick.
+        for (const clickCount of how === "double" ? [1, 2] : [1]) {
+          for (const type of ["mousePressed", "mouseReleased"]) {
+            await this.#send("Input.dispatchMouseEvent", { type, x, y, button: how === "right" ? "right" : "left", clickCount });
+          }
         }
-      }
-      await this.#overlay({ type: "idle" });
-      await sleep(150);
-      await this.#settle(10_000);
-      await this.#leaveIfBlocked();
-      const observed = await this.#observe(entry.url, network);
-      const download = await finishDownload();
-      if (download.saved) entry.target += ` (downloaded ${basename(download.saved)})`;
-      return `${verb}ed ${label}${observed}${download.report}`;
+        await this.#overlay({ type: "idle" });
+        await sleep(150);
+        await this.#settle(10_000);
+        await this.#leaveIfBlocked();
+        return `${verb}ed ${label}${await this.#observe(entry.url, network)}`;
+      });
     });
   }
 
@@ -565,21 +563,18 @@ export class Page {
       const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
       const before = await focus();
       await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
-      const finishDownload = await this.#watchDownloads();
-      const network = await this.#trackNetwork();
-      const moved = await focus().then((now) => now?.node !== before?.node, () => true);
-      if (moved) {
-        await finishDownload().catch(() => {});
-        await network().catch(() => {});
-        throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
-      }
-      await dispatch();
-      await this.#settle(10_000);
-      await this.#leaveIfBlocked();
-      const observed = await this.#observe(entry.url, network);
-      const download = await finishDownload();
-      if (download.saved) entry.target += ` (downloaded ${basename(download.saved)})`;
-      return `pressed ${key}${observed}${download.report}`;
+      return this.#withDownloads(entry, async () => {
+        const network = await this.#trackNetwork();
+        const moved = await focus().then((now) => now?.node !== before?.node, () => true);
+        if (moved) {
+          await network().catch(() => {});
+          throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+        }
+        await dispatch();
+        await this.#settle(10_000);
+        await this.#leaveIfBlocked();
+        return `pressed ${key}${await this.#observe(entry.url, network)}`;
+      });
     });
   }
 
@@ -770,7 +765,7 @@ export class Page {
     const target = [ref, direction, pixels].filter((part) => part !== undefined).join(" ") || "down";
     return this.#audited("scroll", target, async (entry) => {
       await this.#guard();
-      const [width, height, before] = (await this.#evaluate("[innerWidth, innerHeight, scrollY]")) as number[];
+      const [width, height, before] = (await this.#evaluateInOverlayWorld("[innerWidth, innerHeight, scrollY]")) as number[];
       let summary: string;
       let network: (() => Promise<boolean>) | undefined;
       let check: (() => Promise<void>) | undefined;
@@ -810,7 +805,7 @@ export class Page {
       await this.#settleAfterAction(network);
       await sleep(150); // Let smooth scrolling settle.
       await check?.();
-      const after = (await this.#evaluate("scrollY")) as number;
+      const after = (await this.#evaluateInOverlayWorld("scrollY")) as number;
       if (!ref && after === before) {
         summary += ` but the page did not move (already at the ${direction === "up" ? "top" : "bottom"}, or the content scrolls inside a container: try scroll @N ${direction ?? "down"})`;
       }
@@ -858,7 +853,7 @@ export class Page {
       const box = await this.#locate(backendNodeId, ref, frame); // Scrolls it into view.
       if (box.width < 1 || box.height < 1) throw new Error(`${ref} has no visible size to capture`);
       // The box is relative to the viewport; the clip is in page coordinates.
-      const [scrollX, scrollY] = (await this.#evaluate("[scrollX, scrollY]")) as number[];
+      const [scrollX, scrollY] = (await this.#evaluateInOverlayWorld("[scrollX, scrollY]")) as number[];
       clip = { x: box.x + scrollX, y: box.y + scrollY, width: box.width, height: box.height, scale: 1 };
     }
     await this.#overlay({ type: "hide" });
@@ -879,7 +874,7 @@ export class Page {
       await this.#guard();
       await this.#announce({ label: "run JavaScript" });
       await this.#confirm("run JavaScript in the page", false);
-      return this.#evaluate(expression);
+      return this.#evaluateIn(expression);
     });
   }
 
@@ -888,7 +883,7 @@ export class Page {
     await this.#announce({ label: `waiting for "${text}"` });
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const found = await this.#evaluate(`document.body?.innerText.includes(${JSON.stringify(text)})`).catch(() => false);
+      const found = await this.#evaluateInOverlayWorld(`document.body?.innerText.includes(${JSON.stringify(text)})`).catch(() => false);
       if (found) return;
       await sleep(200);
     }
@@ -929,16 +924,16 @@ export class Page {
   async url(): Promise<string> {
     const { targetId } = this.#state;
     // A dialog stops the page's scripts; the browser still knows where the page is.
-    if (targetId && openDialog(targetId)) {
-      return (await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId })).targetInfo.url;
-    }
-    return String(await this.#evaluate("location.href"));
+    if (targetId && openDialog(targetId)) return this.#urlFromBrowser();
+    return String(await this.#evaluateInOverlayWorld("location.href"));
+  }
+
+  async #urlFromBrowser(): Promise<string> {
+    return (await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId: this.#state.targetId })).targetInfo.url;
   }
 
   #send<T = any>(method: string, params: object = {}): Promise<T> {
-    return this.#cdp.send<T>(method, params, this.#sessionId).catch((error: Error) => {
-      throw error.message.endsWith(TAKEN_BY_USER) ? new Error(USER_IN_CONTROL) : error;
-    });
+    return this.#sendIn<T>(undefined, method, params);
   }
 
   /** Sends to the session holding `frame`'s nodes: a cross-origin iframe's own, or the page's. */
@@ -946,7 +941,9 @@ export class Page {
     if (frame && !this.#frames.has(frame)) await this.#frameContents(); // Attaches to the iframes.
     const session = frame ? this.#frames.get(frame)?.session : this.#sessionId;
     if (!session) throw new Error(`that iframe is gone; run "open-eyes snapshot" again`);
-    return this.#cdp.send<T>(method, params, session);
+    return this.#cdp.send<T>(method, params, session).catch((error: Error) => {
+      throw error.message.endsWith(TAKEN_BY_USER) ? new Error(USER_IN_CONTROL) : error;
+    });
   }
 
   /**
@@ -996,18 +993,6 @@ export class Page {
     return contents;
   }
 
-  async #evaluate(expression: string): Promise<unknown> {
-    const { result, exceptionDetails } = await this.#send("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (exceptionDetails) {
-      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    }
-    return result.value;
-  }
-
   /**
    * Evaluates in open-eyes' own isolated world of the page (OVERLAY_WORLD): it shares the DOM
    * but not JavaScript with the page, so page scripts cannot read or forge the overlay's
@@ -1020,9 +1005,13 @@ export class Page {
       frameId: frameTree.frame.id,
       worldName: OVERLAY_WORLD,
     });
+    return this.#evaluateIn(expression, executionContextId);
+  }
+
+  async #evaluateIn(expression: string, contextId?: number): Promise<unknown> {
     const { result, exceptionDetails } = await this.#send("Runtime.evaluate", {
       expression,
-      contextId: executionContextId,
+      contextId,
       awaitPromise: true,
       returnByValue: true,
     });
@@ -1076,7 +1065,7 @@ export class Page {
     positions: Position[];
     viewport: { top: number; height: number; pageHeight: number };
   }> {
-    const [left, top, width, height, pageHeight] = (await this.#evaluate(
+    const [left, top, width, height, pageHeight] = (await this.#evaluateInOverlayWorld(
       "[scrollX, scrollY, innerWidth, innerHeight, document.documentElement.scrollHeight]",
     )) as number[];
     // Layout bounds are in page coordinates; fixed elements appear at the current scroll.
@@ -1178,10 +1167,10 @@ export class Page {
 
   /** Waits for the DOM, and the network if tracked, to settle; fails quietly mid-navigation. */
   async #settleAfterAction(network?: () => Promise<boolean>): Promise<void> {
-    const quietDom = this.#evaluate(WAIT_FOR_QUIET_DOM).catch(() => {});
+    const quietDom = this.#evaluateInOverlayWorld(WAIT_FOR_QUIET_DOM).catch(() => {});
     if (!network) return void (await quietDom);
     const [fetched] = await Promise.all([network(), quietDom]);
-    if (fetched) await this.#evaluate(WAIT_FOR_QUIET_DOM).catch(() => {}); // Let the results render.
+    if (fetched) await this.#evaluateInOverlayWorld(WAIT_FOR_QUIET_DOM).catch(() => {});
   }
 
   /**
@@ -1189,35 +1178,36 @@ export class Page {
    * download the action started, saves it under its suggested name (made unique) and puts
    * the browser's download behavior back to normal, so the user's own downloads are untouched.
    */
-  async #watchDownloads(): Promise<() => Promise<{ saved?: string; report: string }>> {
+  /** Runs an action with downloads saved to DOWNLOADS_DIR, and puts the browser's download behavior back however it ends. */
+  async #withDownloads(entry: AuditEntry, run: () => Promise<string>): Promise<string> {
     let began: { guid: string; name: string } | undefined;
     let state: string | undefined;
     const stopBegin = this.#cdp.on("Browser.downloadWillBegin", (p) => (began ??= { guid: p.guid, name: p.suggestedFilename }));
     const stopProgress = this.#cdp.on("Browser.downloadProgress", (p) => {
       if (began && p.guid === began.guid && p.state !== "inProgress") state = p.state;
     });
-    mkdirSync(DOWNLOADS_DIR, { recursive: true });
-    await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
-    return async () => {
-      try {
-        if (!began) return { report: "" };
-        const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-        while (!state && Date.now() < deadline) await sleep(100);
-        if (state !== "completed") return { report: `\nthe download of ${began.name} did not finish (${state ?? "timed out"})` };
-        // allowAndName saves under the download's id; give it its real name without overwriting.
-        const name = basename(began.name) || "download";
-        let saved = join(DOWNLOADS_DIR, name);
-        for (let n = 1; existsSync(saved); n++) {
-          saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
-        }
-        renameSync(join(DOWNLOADS_DIR, began.guid), saved);
-        return { saved, report: `\ndownloaded ${saved}` };
-      } finally {
-        stopBegin();
-        stopProgress();
-        await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => {});
+    try {
+      mkdirSync(DOWNLOADS_DIR, { recursive: true });
+      await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
+      const result = await run();
+      if (!began) return result;
+      const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
+      while (!state && Date.now() < deadline) await sleep(100);
+      if (state !== "completed") return `${result}\nthe download of ${began.name} did not finish (${state ?? "timed out"})`;
+      // allowAndName saves under the download's id; give it its real name without overwriting.
+      const name = basename(began.name) || "download";
+      let saved = join(DOWNLOADS_DIR, name);
+      for (let n = 1; existsSync(saved); n++) {
+        saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
       }
-    };
+      renameSync(join(DOWNLOADS_DIR, began.guid), saved);
+      entry.target += ` (downloaded ${basename(saved)})`;
+      return `${result}\ndownloaded ${saved}`;
+    } finally {
+      stopBegin();
+      stopProgress();
+      await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => {});
+    }
   }
 
   /** Runs `functionDeclaration` with the element as `this` and returns its value. */
@@ -1270,7 +1260,7 @@ export class Page {
 
   /** After an action that may navigate: if it landed somewhere not allowed, leave. */
   async #leaveIfBlocked(): Promise<void> {
-    const url = await this.url().catch(() => "about:blank");
+    const url = await this.url().catch(() => this.#urlFromBrowser());
     const reason = blockedReason(this.#policy, url);
     if (!reason) return;
     await this.#send("Page.navigate", { url: "about:blank" });
@@ -1429,7 +1419,8 @@ export class Page {
       }
       await this.#sendIn(frame, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
       return await measure();
-    } catch {
+    } catch (error) {
+      if ((error as Error).message === USER_IN_CONTROL) throw error;
       throw new Error(`${ref} is gone or not visible; the page changed, run "open-eyes snapshot" again`);
     }
   }
@@ -1445,7 +1436,7 @@ export class Page {
 
   /** Whether any part of the box is inside the window. */
   async #inWindow(box: Box): Promise<boolean> {
-    const [width, height] = (await this.#evaluate("[innerWidth, innerHeight]")) as number[];
+    const [width, height] = (await this.#evaluateInOverlayWorld("[innerWidth, innerHeight]")) as number[];
     return box.y < height && box.y + box.height > 0 && box.x < width && box.x + box.width > 0;
   }
 
@@ -1453,7 +1444,7 @@ export class Page {
   async #settle(timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const ready = await this.#evaluate("document.readyState").catch(() => "loading");
+      const ready = await this.#evaluateInOverlayWorld("document.readyState").catch(() => "loading");
       if (ready === "complete") return;
       await sleep(100);
     }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -98,9 +100,53 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       assert.deepEqual(await cdp.send("OpenEyes.step", { targetId, label: "looking" }), { owner: "user" });
       await assert.rejects(cli("press", "Tab"), /the user has taken control of the agent window/);
       assert.match(await cli("status"), /in control: the user/);
+      assert.match(await cli("snapshot"), /Hello/, "the agent can still read the page");
       await assert.rejects(cdp.send("OpenEyes.step", { targetId: "0".repeat(32), label: "looking" }), /No target with given id found/);
     } finally {
       cdp.close();
+    }
+  });
+
+  test("once the user has control, the agent can only read the tab and draw its overlay", async () => {
+    // Two sites, so the iframe runs in its own process with its own session.
+    const server = createServer((request, response) => {
+      response.setHeader("content-type", "text/html");
+      response.end(request.url === "/child" ? "<input type=file>" : `<p>Top</p><iframe src="http://localhost:${port}/child"></iframe>`);
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as AddressInfo;
+    const cdp = await CDP.connect(`unix:${socket}`);
+    try {
+      const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      const child = new Promise<string>((resolve) =>
+        cdp.on("Target.attachedToTarget", ({ sessionId: session, targetInfo }) => targetInfo.type === "iframe" && resolve(session)),
+      );
+      await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+      await cdp.send("Page.enable", {}, sessionId);
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/` }, sessionId);
+      const frame = await child;
+      await cdp.send("DOM.getDocument", {}, frame);
+
+      assert.deepEqual(await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" }), { owner: "user" });
+      const taken = /the user has taken control/;
+      await assert.rejects(cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, frame), taken, "the iframe's session too");
+      await assert.rejects(cdp.send("Runtime.evaluate", { expression: "document.title = 'agent'" }, sessionId), taken);
+      const { root } = await cdp.send<{ root: { nodeId: number } }>("DOM.getDocument", {}, frame);
+      const { nodeIds } = await cdp.send<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "input" }, frame);
+      await assert.rejects(cdp.send("DOM.setFileInputFiles", { files: ["/etc/hostname"], nodeId: nodeIds[0] }, frame), taken);
+      await assert.rejects(cdp.send("Page.handleJavaScriptDialog", { accept: true }, sessionId), taken);
+      await assert.rejects(cdp.send("Target.closeTarget", { targetId }), taken);
+
+      const { frameTree } = await cdp.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
+      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "open-eyes" }, sessionId);
+      const drawn = await cdp.send("Runtime.evaluate", { expression: "1 + 1", contextId: executionContextId, returnByValue: true }, sessionId);
+      assert.equal(drawn.result.value, 2, "the overlay can still be drawn");
+      await assert.rejects(cdp.send("Runtime.evaluate", { expression: "1 + 1", contextId: executionContextId + 1000 }, sessionId), taken);
+      await assert.rejects(cdp.send("Runtime.evaluate", { expression: "1" }, "not-a-session"), /No session with given id found/);
+    } finally {
+      cdp.close();
+      server.close();
     }
   });
 });
