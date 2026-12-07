@@ -36,10 +36,19 @@
  // Tabs the agent opened, and the tabs those opened. Ids are never reused, so
  // closed tabs are not removed.
  std::set<std::string>& AgentTargets() {
-@@ -65,6 +71,29 @@
+@@ -65,6 +71,38 @@
    return target_id && AgentTargets().contains(*target_id);
  }
  
++bool UserInControl(const std::string* target_id) {
++  return target_id && IsAgentTarget(target_id) &&
++         AgentHub::Get().OwnerOf(*target_id) == AgentHub::Owner::kUser;
++}
++
++bool OpenedByAgent(const std::string* opener_id) {
++  return IsAgentTarget(opener_id) && !UserInControl(opener_id);
++}
++
 +std::optional<std::string> AgentTabOf(const std::string* frame_id) {
 +  if (!frame_id) {
 +    return std::nullopt;
@@ -66,7 +75,25 @@
  scoped_refptr<DevToolsAgentHost> NewBrowserSession() {
    return DevToolsAgentHost::CreateForBrowser(
        nullptr, DevToolsAgentHost::CreateServerSocketCallback());
-@@ -178,8 +207,17 @@
+@@ -137,7 +175,7 @@
+         parsed->FindDictByDottedPath("params.targetInfo");
+     if (method && *method == "Target.targetCreated" && info &&
+         !parsed->FindString("sessionId") &&
+-        IsAgentTarget(info->FindString("openerId"))) {
++        OpenedByAgent(info->FindString("openerId"))) {
+       if (const std::string* target_id = info->FindString("targetId")) {
+         Adopt(*target_id);
+       }
+@@ -161,7 +199,7 @@
+   if (IsAgentTarget(target_id)) {
+     return true;
+   }
+-  if (target_id && IsAgentTarget(target_info.FindString("openerId"))) {
++  if (target_id && OpenedByAgent(target_info.FindString("openerId"))) {
+     Automation::Get().Adopt(*target_id);
+     return true;
+   }
+@@ -178,8 +216,17 @@
      }
      return std::nullopt;
    }
@@ -85,16 +112,11 @@
        "Target.setDiscoverTargets", "Target.getTargets",
        "Target.createTarget",     "Target.detachFromTarget",
    };
-@@ -199,6 +237,57 @@
+@@ -199,6 +246,52 @@
    return method + " is not available in open-eyes Browser";
  }
  
 +constexpr char kUserInControl[] = "the user has taken control";
-+
-+bool UserInControl(const std::string* target_id) {
-+  return target_id && IsAgentTarget(target_id) &&
-+         AgentHub::Get().OwnerOf(*target_id) == AgentHub::Owner::kUser;
-+}
 +
 +bool AllowedWhileUserInControl(const std::string& method) {
 +  static constexpr std::string_view kWhileUserInControl[] = {
@@ -143,7 +165,7 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -259,21 +348,47 @@
+@@ -259,21 +352,47 @@
      if (!id || !method) {
        return;
      }
@@ -200,7 +222,7 @@
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
    }
-@@ -291,22 +406,38 @@
+@@ -291,22 +410,38 @@
      if (!parsed) {
        return;
      }
@@ -243,7 +265,7 @@
          if (base::ListValue* infos =
                  parsed->FindListByDottedPath("result.targetInfos")) {
            infos->EraseIf([](const base::Value& info) {
-@@ -319,7 +450,24 @@
+@@ -319,7 +454,29 @@
        Write(std::string(text));
        return;
      }
@@ -255,21 +277,26 @@
 +      if (!guid || !tab || UserInControl(&*tab)) {
 +        return;
 +      }
-+      downloads_.insert(*guid);
++      downloads_[*guid] = *tab;
 +    } else if (method && *method == "Browser.downloadProgress") {
 +      const std::string* guid = parsed->FindStringByDottedPath("params.guid");
-+      if (!guid || !downloads_.contains(*guid)) {
++      auto download = guid ? downloads_.find(*guid) : downloads_.end();
++      if (download == downloads_.end()) {
 +        return;
 +      }
 +      const std::string* state = parsed->FindStringByDottedPath("params.state");
-+      if (state && *state != "inProgress") {
-+        downloads_.erase(*guid);
++      bool taken = UserInControl(&download->second);
++      if (taken || (state && *state != "inProgress")) {
++        downloads_.erase(download);
++      }
++      if (taken) {
++        return;
 +      }
 +    }
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -351,12 +499,60 @@
+@@ -351,12 +508,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -326,11 +353,11 @@
 +  std::map<std::string, std::string> tab_by_session_;
 +  std::set<std::pair<std::string, int>> world_requests_;
 +  std::map<std::string, std::set<int>> isolated_contexts_;
-+  std::set<std::string> downloads_;
++  std::map<std::string, std::string> downloads_;
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +561,9 @@
+@@ -365,8 +570,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -341,7 +368,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +571,15 @@
+@@ -374,13 +580,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;

@@ -120,14 +120,22 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       let reported = false;
       cdp.on("Browser.downloadWillBegin", () => (reported = true));
       await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
-      const { frameTree } = await cdp.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
-      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id }, sessionId);
+      let frame = { id: "", url: "" };
+      for (let i = 0; i < 50 && !frame.url.endsWith("/mine"); i++, await sleep(100)) {
+        ({ frame } = (await cdp.send<{ frameTree: { frame: typeof frame } }>("Page.getFrameTree", {}, sessionId)).frameTree);
+      }
+      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frame.id }, sessionId);
       for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "mine.txt")); i++) {
         await cdp.send("Runtime.evaluate", { expression: "document.querySelector('a')?.click()", contextId: executionContextId }, sessionId);
         await sleep(200);
       }
       assert.ok(existsSync(join(env.HOME, "Downloads", "mine.txt")), "the download in the user's tab happened");
       assert.equal(reported, false, "the agent does not see a download in a tab the user controls");
+
+      await cdp.send("Runtime.evaluate", { expression: "window.open('/child')", contextId: executionContextId, userGesture: true }, sessionId);
+      await sleep(1000);
+      const targets = (await cdp.send<{ targetInfos: { url: string }[] }>("Target.getTargets")).targetInfos.map((t) => t.url);
+      assert.ok(!targets.some((url) => url.endsWith("/child")), "a tab the user opens from a tab they control stays theirs");
     } finally {
       cdp.close();
       server.close();
@@ -138,7 +146,7 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
     await cli("open", PAGE);
     const cdp = await CDP.connect(`unix:${socket}`);
     try {
-      const [{ targetId }] = (await cdp.send<{ targetInfos: { targetId: string }[] }>("Target.getTargets")).targetInfos;
+      const { targetId } = (await cdp.send<{ targetInfos: { targetId: string; url: string }[] }>("Target.getTargets")).targetInfos.find((t) => t.url === PAGE)!;
       assert.deepEqual(await cdp.send("OpenEyes.step", { targetId, label: "looking" }), { owner: "agent" });
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
       const move = () => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, sessionId);
