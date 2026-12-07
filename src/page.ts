@@ -929,10 +929,12 @@ export class Page {
   async url(): Promise<string> {
     const { targetId } = this.#state;
     // A dialog stops the page's scripts; the browser still knows where the page is.
-    if (targetId && openDialog(targetId)) {
-      return (await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId })).targetInfo.url;
-    }
+    if (targetId && openDialog(targetId)) return this.#urlFromBrowser();
     return String(await this.#evaluateInOverlayWorld("location.href"));
+  }
+
+  async #urlFromBrowser(): Promise<string> {
+    return (await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId: this.#state.targetId })).targetInfo.url;
   }
 
   #send<T = any>(method: string, params: object = {}): Promise<T> {
@@ -1262,7 +1264,7 @@ export class Page {
 
   /** After an action that may navigate: if it landed somewhere not allowed, leave. */
   async #leaveIfBlocked(): Promise<void> {
-    const url = await this.url().catch(() => "about:blank");
+    const url = await this.url().catch(() => this.#urlFromBrowser());
     const reason = blockedReason(this.#policy, url);
     if (!reason) return;
     await this.#send("Page.navigate", { url: "about:blank" });
