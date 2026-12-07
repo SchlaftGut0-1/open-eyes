@@ -99,6 +99,7 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
     const server = createServer((request, response) => {
       if (request.url === "/file") return response.end("hello from open-eyes");
       response.setHeader("content-type", "text/html");
+      if (request.url === "/mine") return response.end(`<a href="/file" download="mine.txt">Mine</a>`);
       response.end(request.url === "/child" ? `<a href="/file" download="notes.txt">Download notes</a>` : `<iframe src="/child"></iframe>`);
     }).listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
@@ -112,6 +113,21 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       const elsewhere = /open-eyes Browser saves downloads where the user chose/;
       await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: root }), elsewhere);
       await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "default", browserContextId: "0".repeat(32) }), elsewhere);
+
+      const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mine` });
+      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      await cdp.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
+      let reported = false;
+      cdp.on("Browser.downloadWillBegin", () => (reported = true));
+      await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
+      const { frameTree } = await cdp.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
+      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id }, sessionId);
+      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "mine.txt")); i++) {
+        await cdp.send("Runtime.evaluate", { expression: "document.querySelector('a')?.click()", contextId: executionContextId }, sessionId);
+        await sleep(200);
+      }
+      assert.ok(existsSync(join(env.HOME, "Downloads", "mine.txt")), "the download in the user's tab happened");
+      assert.equal(reported, false, "the agent does not see a download in a tab the user controls");
     } finally {
       cdp.close();
       server.close();

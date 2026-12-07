@@ -40,12 +40,12 @@
    return target_id && AgentTargets().contains(*target_id);
  }
  
-+bool InAgentTab(const std::string* frame_id) {
++std::optional<std::string> AgentTabOf(const std::string* frame_id) {
 +  if (!frame_id) {
-+    return false;
++    return std::nullopt;
 +  }
 +  if (IsAgentTarget(frame_id)) {
-+    return true;
++    return *frame_id;
 +  }
 +  for (const std::string& target_id : AgentTargets()) {
 +    scoped_refptr<DevToolsAgentHost> host = DevToolsAgentHost::GetForId(target_id);
@@ -57,10 +57,10 @@
 +      });
 +    }
 +    if (found) {
-+      return true;
++      return target_id;
 +    }
 +  }
-+  return false;
++  return std::nullopt;
 +}
 +
  scoped_refptr<DevToolsAgentHost> NewBrowserSession() {
@@ -243,15 +243,16 @@
          if (base::ListValue* infos =
                  parsed->FindListByDottedPath("result.targetInfos")) {
            infos->EraseIf([](const base::Value& info) {
-@@ -319,7 +450,23 @@
+@@ -319,7 +450,24 @@
        Write(std::string(text));
        return;
      }
 -    const std::string* method = parsed->FindString("method");
 +    if (method && *method == "Browser.downloadWillBegin") {
 +      const std::string* guid = parsed->FindStringByDottedPath("params.guid");
-+      if (!guid ||
-+          !InAgentTab(parsed->FindStringByDottedPath("params.frameId"))) {
++      std::optional<std::string> tab =
++          AgentTabOf(parsed->FindStringByDottedPath("params.frameId"));
++      if (!guid || !tab || UserInControl(&*tab)) {
 +        return;
 +      }
 +      downloads_.insert(*guid);
@@ -268,7 +269,7 @@
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -351,12 +498,60 @@
+@@ -351,12 +499,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -329,7 +330,7 @@
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +560,9 @@
+@@ -365,8 +561,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -340,7 +341,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +570,15 @@
+@@ -374,13 +571,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;
