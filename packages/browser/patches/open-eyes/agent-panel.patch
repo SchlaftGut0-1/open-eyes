@@ -36,7 +36,7 @@
  // Tabs the agent opened, and the tabs those opened. Ids are never reused, so
  // closed tabs are not removed.
  std::set<std::string>& AgentTargets() {
-@@ -65,6 +71,38 @@
+@@ -65,6 +71,44 @@
    return target_id && AgentTargets().contains(*target_id);
  }
  
@@ -45,8 +45,14 @@
 +         AgentHub::Get().OwnerOf(*target_id) == AgentHub::Owner::kUser;
 +}
 +
-+bool OpenedByAgent(const std::string* opener_id) {
-+  return IsAgentTarget(opener_id) && !UserInControl(opener_id);
++std::set<std::string>& OpenedByUser() {
++  static base::NoDestructor<std::set<std::string>> targets;
++  return *targets;
++}
++
++bool OpenedByAgent(const std::string* target_id, const std::string* opener_id) {
++  return target_id && !OpenedByUser().contains(*target_id) &&
++         IsAgentTarget(opener_id) && !UserInControl(opener_id);
 +}
 +
 +std::optional<std::string> AgentTabOf(const std::string* frame_id) {
@@ -75,25 +81,39 @@
  scoped_refptr<DevToolsAgentHost> NewBrowserSession() {
    return DevToolsAgentHost::CreateForBrowser(
        nullptr, DevToolsAgentHost::CreateServerSocketCallback());
-@@ -137,7 +175,7 @@
+@@ -135,12 +179,16 @@
+     const std::string* method = parsed->FindString("method");
+     const base::DictValue* info =
          parsed->FindDictByDottedPath("params.targetInfo");
-     if (method && *method == "Target.targetCreated" && info &&
-         !parsed->FindString("sessionId") &&
+-    if (method && *method == "Target.targetCreated" && info &&
+-        !parsed->FindString("sessionId") &&
 -        IsAgentTarget(info->FindString("openerId"))) {
-+        OpenedByAgent(info->FindString("openerId"))) {
-       if (const std::string* target_id = info->FindString("targetId")) {
-         Adopt(*target_id);
-       }
-@@ -161,7 +199,7 @@
+-      if (const std::string* target_id = info->FindString("targetId")) {
+-        Adopt(*target_id);
+-      }
++    if (!method || *method != "Target.targetCreated" || !info ||
++        parsed->FindString("sessionId")) {
++      return;
++    }
++    const std::string* target_id = info->FindString("targetId");
++    const std::string* opener_id = info->FindString("openerId");
++    if (target_id && UserInControl(opener_id)) {
++      OpenedByUser().insert(*target_id);
++    } else if (OpenedByAgent(target_id, opener_id)) {
++      Adopt(*target_id);
+     }
+   }
+ 
+@@ -161,7 +209,7 @@
    if (IsAgentTarget(target_id)) {
      return true;
    }
 -  if (target_id && IsAgentTarget(target_info.FindString("openerId"))) {
-+  if (target_id && OpenedByAgent(target_info.FindString("openerId"))) {
++  if (OpenedByAgent(target_id, target_info.FindString("openerId"))) {
      Automation::Get().Adopt(*target_id);
      return true;
    }
-@@ -178,8 +216,17 @@
+@@ -178,8 +226,17 @@
      }
      return std::nullopt;
    }
@@ -112,7 +132,7 @@
        "Target.setDiscoverTargets", "Target.getTargets",
        "Target.createTarget",     "Target.detachFromTarget",
    };
-@@ -199,6 +246,52 @@
+@@ -199,6 +256,52 @@
    return method + " is not available in open-eyes Browser";
  }
  
@@ -165,7 +185,33 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -259,21 +352,47 @@
+@@ -218,7 +321,8 @@
+ 
+ // One CLI connection: its own browser-level DevTools session, filtered to the
+ // agent's tabs.
+-class Connection : public DevToolsAgentHostClient {
++class Connection : public DevToolsAgentHostClient,
++                   public AgentHub::Observer {
+  public:
+   using OnClose = base::OnceCallback<void(Connection*)>;
+ 
+@@ -231,6 +335,7 @@
+         host_(NewBrowserSession()),
+         on_close_(std::move(on_close)) {
+     host_->AttachClient(this);
++    AgentHub::Get().AddObserver(this);
+     if (reader_->Start()) {
+       reader_->task_runner()->PostTask(
+           FROM_HERE,
+@@ -239,6 +344,7 @@
+   }
+ 
+   ~Connection() override {
++    AgentHub::Get().RemoveObserver(this);
+     host_->DetachClient(this);
+     shutdown(fd_->data.get(), SHUT_RDWR);
+     // Joining the reader thread blocks, which the UI thread must not do.
+@@ -259,21 +365,47 @@
      if (!id || !method) {
        return;
      }
@@ -222,7 +268,7 @@
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
    }
-@@ -291,22 +410,38 @@
+@@ -291,22 +423,38 @@
      if (!parsed) {
        return;
      }
@@ -265,7 +311,7 @@
          if (base::ListValue* infos =
                  parsed->FindListByDottedPath("result.targetInfos")) {
            infos->EraseIf([](const base::Value& info) {
-@@ -319,7 +454,29 @@
+@@ -319,7 +467,25 @@
        Write(std::string(text));
        return;
      }
@@ -285,18 +331,29 @@
 +        return;
 +      }
 +      const std::string* state = parsed->FindStringByDottedPath("params.state");
-+      bool taken = UserInControl(&download->second);
-+      if (taken || (state && *state != "inProgress")) {
++      if (state && *state != "inProgress") {
 +        downloads_.erase(download);
-+      }
-+      if (taken) {
-+        return;
 +      }
 +    }
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -351,12 +508,60 @@
+@@ -335,6 +501,14 @@
+     Write(std::string(text));
+   }
+ 
++  void OnAgentTabChanged(const std::string& target_id) override {
++    if (UserInControl(&target_id)) {
++      std::erase_if(downloads_, [&](const auto& download) {
++        return download.second == target_id;
++      });
++    }
++  }
++
+   void AgentHostClosed(DevToolsAgentHost* agent_host) override {
+     content::GetUIThreadTaskRunner({})->PostTask(
+         FROM_HERE,
+@@ -351,12 +525,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -357,7 +414,7 @@
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +570,9 @@
+@@ -365,8 +587,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -368,7 +425,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +580,15 @@
+@@ -374,13 +597,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;
