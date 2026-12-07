@@ -1423,7 +1423,8 @@ export class Page {
       }
       await this.#sendIn(frame, "DOM.scrollIntoViewIfNeeded", { backendNodeId });
       return await measure();
-    } catch {
+    } catch (error) {
+      if ((error as Error).message === USER_IN_CONTROL) throw error;
       throw new Error(`${ref} is gone or not visible; the page changed, run "open-eyes snapshot" again`);
     }
   }
