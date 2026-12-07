@@ -470,23 +470,21 @@ export class Page {
         const asked = await this.#confirm(`${verb} ${label}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
         if (asked) await this.#stillAt(backendNodeId, ref, frame, box);
       }
-      const finishDownload = await this.#watchDownloads();
-      const network = await this.#trackNetwork();
-      await this.#send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-      // A double click is two clicks, the second with clickCount 2, as Chromium needs for dblclick.
-      for (const clickCount of how === "double" ? [1, 2] : [1]) {
-        for (const type of ["mousePressed", "mouseReleased"]) {
-          await this.#send("Input.dispatchMouseEvent", { type, x, y, button: how === "right" ? "right" : "left", clickCount });
+      return this.#withDownloads(entry, async () => {
+        const network = await this.#trackNetwork();
+        await this.#send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+        // A double click is two clicks, the second with clickCount 2, as Chromium needs for dblclick.
+        for (const clickCount of how === "double" ? [1, 2] : [1]) {
+          for (const type of ["mousePressed", "mouseReleased"]) {
+            await this.#send("Input.dispatchMouseEvent", { type, x, y, button: how === "right" ? "right" : "left", clickCount });
+          }
         }
-      }
-      await this.#overlay({ type: "idle" });
-      await sleep(150);
-      await this.#settle(10_000);
-      await this.#leaveIfBlocked();
-      const observed = await this.#observe(entry.url, network);
-      const download = await finishDownload();
-      if (download.saved) entry.target += ` (downloaded ${basename(download.saved)})`;
-      return `${verb}ed ${label}${observed}${download.report}`;
+        await this.#overlay({ type: "idle" });
+        await sleep(150);
+        await this.#settle(10_000);
+        await this.#leaveIfBlocked();
+        return `${verb}ed ${label}${await this.#observe(entry.url, network)}`;
+      });
     });
   }
 
@@ -565,21 +563,18 @@ export class Page {
       const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
       const before = await focus();
       await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
-      const finishDownload = await this.#watchDownloads();
-      const network = await this.#trackNetwork();
-      const moved = await focus().then((now) => now?.node !== before?.node, () => true);
-      if (moved) {
-        await finishDownload().catch(() => {});
-        await network().catch(() => {});
-        throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
-      }
-      await dispatch();
-      await this.#settle(10_000);
-      await this.#leaveIfBlocked();
-      const observed = await this.#observe(entry.url, network);
-      const download = await finishDownload();
-      if (download.saved) entry.target += ` (downloaded ${basename(download.saved)})`;
-      return `pressed ${key}${observed}${download.report}`;
+      return this.#withDownloads(entry, async () => {
+        const network = await this.#trackNetwork();
+        const moved = await focus().then((now) => now?.node !== before?.node, () => true);
+        if (moved) {
+          await network().catch(() => {});
+          throw new Error(`the keyboard focus moved before ${key} was pressed; run "open-eyes snapshot" again`);
+        }
+        await dispatch();
+        await this.#settle(10_000);
+        await this.#leaveIfBlocked();
+        return `pressed ${key}${await this.#observe(entry.url, network)}`;
+      });
     });
   }
 
@@ -1183,35 +1178,36 @@ export class Page {
    * download the action started, saves it under its suggested name (made unique) and puts
    * the browser's download behavior back to normal, so the user's own downloads are untouched.
    */
-  async #watchDownloads(): Promise<() => Promise<{ saved?: string; report: string }>> {
+  /** Runs an action with downloads saved to DOWNLOADS_DIR, and puts the browser's download behavior back however it ends. */
+  async #withDownloads(entry: AuditEntry, run: () => Promise<string>): Promise<string> {
     let began: { guid: string; name: string } | undefined;
     let state: string | undefined;
     const stopBegin = this.#cdp.on("Browser.downloadWillBegin", (p) => (began ??= { guid: p.guid, name: p.suggestedFilename }));
     const stopProgress = this.#cdp.on("Browser.downloadProgress", (p) => {
       if (began && p.guid === began.guid && p.state !== "inProgress") state = p.state;
     });
-    mkdirSync(DOWNLOADS_DIR, { recursive: true });
-    await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
-    return async () => {
-      try {
-        if (!began) return { report: "" };
-        const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-        while (!state && Date.now() < deadline) await sleep(100);
-        if (state !== "completed") return { report: `\nthe download of ${began.name} did not finish (${state ?? "timed out"})` };
-        // allowAndName saves under the download's id; give it its real name without overwriting.
-        const name = basename(began.name) || "download";
-        let saved = join(DOWNLOADS_DIR, name);
-        for (let n = 1; existsSync(saved); n++) {
-          saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
-        }
-        renameSync(join(DOWNLOADS_DIR, began.guid), saved);
-        return { saved, report: `\ndownloaded ${saved}` };
-      } finally {
-        stopBegin();
-        stopProgress();
-        await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => {});
+    try {
+      mkdirSync(DOWNLOADS_DIR, { recursive: true });
+      await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS_DIR, eventsEnabled: true });
+      const result = await run();
+      if (!began) return result;
+      const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
+      while (!state && Date.now() < deadline) await sleep(100);
+      if (state !== "completed") return `${result}\nthe download of ${began.name} did not finish (${state ?? "timed out"})`;
+      // allowAndName saves under the download's id; give it its real name without overwriting.
+      const name = basename(began.name) || "download";
+      let saved = join(DOWNLOADS_DIR, name);
+      for (let n = 1; existsSync(saved); n++) {
+        saved = join(DOWNLOADS_DIR, `${basename(name, extname(name))} (${n})${extname(name)}`);
       }
-    };
+      renameSync(join(DOWNLOADS_DIR, began.guid), saved);
+      entry.target += ` (downloaded ${basename(saved)})`;
+      return `${result}\ndownloaded ${saved}`;
+    } finally {
+      stopBegin();
+      stopProgress();
+      await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => {});
+    }
   }
 
   /** Runs `functionDeclaration` with the element as `this` and returns its value. */
