@@ -1202,7 +1202,7 @@ export class Page {
         return `${result}\nthe user took control before the download of ${began.name} finished; it may still be saved, so check before downloading it again`;
       }
       if (state !== "completed") {
-        const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it" : "timed out");
+        const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it, so it may still be saved: check before downloading it again" : "timed out");
         return `${result}\nthe download of ${began.name} did not finish (${why})`;
       }
       let saved = filePath ?? began.name;
