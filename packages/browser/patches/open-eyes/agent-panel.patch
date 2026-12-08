@@ -11,7 +11,7 @@
      ]
 --- a/chrome/browser/devtools/open_eyes_agent_socket.cc
 +++ b/chrome/browser/devtools/open_eyes_agent_socket.cc
-@@ -39,7 +39,9 @@
+@@ -39,11 +39,15 @@
  #include "base/task/sequenced_task_runner.h"
  #include "base/task/thread_pool.h"
  #include "base/threading/thread.h"
@@ -21,16 +21,122 @@
  #include "chrome/common/chrome_paths.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/devtools_agent_host.h"
-@@ -199,6 +201,57 @@
-   return method + " is not available in open-eyes Browser";
+ #include "content/public/browser/devtools_agent_host_client.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
+ #include "crypto/hash.h"
+ 
+ namespace open_eyes {
+@@ -54,6 +58,8 @@
+ 
+ using SharedFd = base::RefCountedData<base::ScopedFD>;
+ 
++constexpr size_t kMaxMessageBytes = 16 << 20;
++
+ // Tabs the agent opened, and the tabs those opened. Ids are never reused, so
+ // closed tabs are not removed.
+ std::set<std::string>& AgentTargets() {
+@@ -65,6 +71,44 @@
+   return target_id && AgentTargets().contains(*target_id);
  }
  
-+constexpr char kUserInControl[] = "the user has taken control";
-+
 +bool UserInControl(const std::string* target_id) {
 +  return target_id && IsAgentTarget(target_id) &&
 +         AgentHub::Get().OwnerOf(*target_id) == AgentHub::Owner::kUser;
 +}
++
++std::set<std::string>& OpenedByUser() {
++  static base::NoDestructor<std::set<std::string>> targets;
++  return *targets;
++}
++
++bool OpenedByAgent(const std::string* target_id, const std::string* opener_id) {
++  return target_id && !OpenedByUser().contains(*target_id) &&
++         IsAgentTarget(opener_id) && !UserInControl(opener_id);
++}
++
++std::optional<std::string> AgentTabOf(const std::string* frame_id) {
++  if (!frame_id) {
++    return std::nullopt;
++  }
++  if (IsAgentTarget(frame_id)) {
++    return *frame_id;
++  }
++  for (const std::string& target_id : AgentTargets()) {
++    scoped_refptr<DevToolsAgentHost> host = DevToolsAgentHost::GetForId(target_id);
++    content::WebContents* contents = host ? host->GetWebContents() : nullptr;
++    bool found = false;
++    if (contents) {
++      contents->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
++        found = found || frame->GetDevToolsFrameToken().ToString() == *frame_id;
++      });
++    }
++    if (found) {
++      return target_id;
++    }
++  }
++  return std::nullopt;
++}
++
+ scoped_refptr<DevToolsAgentHost> NewBrowserSession() {
+   return DevToolsAgentHost::CreateForBrowser(
+       nullptr, DevToolsAgentHost::CreateServerSocketCallback());
+@@ -135,12 +179,16 @@
+     const std::string* method = parsed->FindString("method");
+     const base::DictValue* info =
+         parsed->FindDictByDottedPath("params.targetInfo");
+-    if (method && *method == "Target.targetCreated" && info &&
+-        !parsed->FindString("sessionId") &&
+-        IsAgentTarget(info->FindString("openerId"))) {
+-      if (const std::string* target_id = info->FindString("targetId")) {
+-        Adopt(*target_id);
+-      }
++    if (!method || *method != "Target.targetCreated" || !info ||
++        parsed->FindString("sessionId")) {
++      return;
++    }
++    const std::string* target_id = info->FindString("targetId");
++    const std::string* opener_id = info->FindString("openerId");
++    if (target_id && UserInControl(opener_id)) {
++      OpenedByUser().insert(*target_id);
++    } else if (OpenedByAgent(target_id, opener_id)) {
++      Adopt(*target_id);
+     }
+   }
+ 
+@@ -161,7 +209,7 @@
+   if (IsAgentTarget(target_id)) {
+     return true;
+   }
+-  if (target_id && IsAgentTarget(target_info.FindString("openerId"))) {
++  if (OpenedByAgent(target_id, target_info.FindString("openerId"))) {
+     Automation::Get().Adopt(*target_id);
+     return true;
+   }
+@@ -178,8 +226,17 @@
+     }
+     return std::nullopt;
+   }
++  if (method == "Browser.setDownloadBehavior") {
++    const std::string* behavior =
++        command.FindStringByDottedPath("params.behavior");
++    if (behavior && *behavior == "default" &&
++        !command.FindByDottedPath("params.browserContextId")) {
++      return std::nullopt;
++    }
++    return "open-eyes Browser saves downloads where the user chose";
++  }
+   static constexpr std::string_view kAllowed[] = {
+-      "Browser.getVersion",      "Browser.setDownloadBehavior",
++      "Browser.getVersion",
+       "Target.setDiscoverTargets", "Target.getTargets",
+       "Target.createTarget",     "Target.detachFromTarget",
+   };
+@@ -199,6 +256,52 @@
+   return method + " is not available in open-eyes Browser";
+ }
+ 
++constexpr char kUserInControl[] = "the user has taken control";
 +
 +bool AllowedWhileUserInControl(const std::string& method) {
 +  static constexpr std::string_view kWhileUserInControl[] = {
@@ -79,7 +185,33 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -259,21 +312,47 @@
+@@ -218,7 +321,8 @@
+ 
+ // One CLI connection: its own browser-level DevTools session, filtered to the
+ // agent's tabs.
+-class Connection : public DevToolsAgentHostClient {
++class Connection : public DevToolsAgentHostClient,
++                   public AgentHub::Observer {
+  public:
+   using OnClose = base::OnceCallback<void(Connection*)>;
+ 
+@@ -231,6 +335,7 @@
+         host_(NewBrowserSession()),
+         on_close_(std::move(on_close)) {
+     host_->AttachClient(this);
++    AgentHub::Get().AddObserver(this);
+     if (reader_->Start()) {
+       reader_->task_runner()->PostTask(
+           FROM_HERE,
+@@ -239,6 +344,7 @@
+   }
+ 
+   ~Connection() override {
++    AgentHub::Get().RemoveObserver(this);
+     host_->DetachClient(this);
+     shutdown(fd_->data.get(), SHUT_RDWR);
+     // Joining the reader thread blocks, which the UI thread must not do.
+@@ -259,21 +365,47 @@
      if (!id || !method) {
        return;
      }
@@ -136,7 +268,7 @@
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
    }
-@@ -291,7 +370,23 @@
+@@ -291,22 +423,38 @@
      if (!parsed) {
        return;
      }
@@ -161,15 +293,78 @@
        Write(std::string(text));
        return;
      }
-@@ -319,7 +414,6 @@
+     if (std::optional<int> id = parsed->FindInt("id")) {
+       auto it = pending_.find(*id);
+-      std::string method = it == pending_.end() ? "" : it->second;
++      std::string requested = it == pending_.end() ? "" : it->second;
+       if (it != pending_.end()) {
+         pending_.erase(it);
+       }
+-      if (method == "Target.createTarget") {
++      if (requested == "Target.createTarget") {
+         if (const std::string* target_id =
+                 parsed->FindStringByDottedPath("result.targetId")) {
+           Automation::Get().Adopt(*target_id);
+         }
+-      } else if (method == "Target.getTargets") {
++      } else if (requested == "Target.getTargets") {
+         if (base::ListValue* infos =
+                 parsed->FindListByDottedPath("result.targetInfos")) {
+           infos->EraseIf([](const base::Value& info) {
+@@ -319,7 +467,25 @@
        Write(std::string(text));
        return;
      }
 -    const std::string* method = parsed->FindString("method");
++    if (method && *method == "Browser.downloadWillBegin") {
++      const std::string* guid = parsed->FindStringByDottedPath("params.guid");
++      std::optional<std::string> tab =
++          AgentTabOf(parsed->FindStringByDottedPath("params.frameId"));
++      if (!guid || !tab || UserInControl(&*tab)) {
++        return;
++      }
++      downloads_[*guid] = *tab;
++    } else if (method && *method == "Browser.downloadProgress") {
++      const std::string* guid = parsed->FindStringByDottedPath("params.guid");
++      auto download = guid ? downloads_.find(*guid) : downloads_.end();
++      if (download == downloads_.end()) {
++        return;
++      }
++      const std::string* state = parsed->FindStringByDottedPath("params.state");
++      if (state && *state != "inProgress") {
++        downloads_.erase(download);
++      }
++    }
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -351,12 +445,59 @@
+@@ -335,6 +501,25 @@
+     Write(std::string(text));
+   }
+ 
++  void OnAgentTabChanged(const std::string& target_id) override {
++    if (!UserInControl(&target_id)) {
++      return;
++    }
++    for (auto it = downloads_.begin(); it != downloads_.end();) {
++      if (it->second != target_id) {
++        ++it;
++        continue;
++      }
++      base::DictValue params;
++      params.Set("guid", it->first);
++      base::DictValue event;
++      event.Set("method", "OpenEyes.downloadTakenOver");
++      event.Set("params", std::move(params));
++      Write(base::WriteJson(event).value_or("{}"));
++      it = downloads_.erase(it);
++    }
++  }
++
+   void AgentHostClosed(DevToolsAgentHost* agent_host) override {
+     content::GetUIThreadTaskRunner({})->PostTask(
+         FROM_HERE,
+@@ -351,12 +536,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -226,9 +421,39 @@
 +  std::map<std::string, std::string> tab_by_session_;
 +  std::set<std::pair<std::string, int>> world_requests_;
 +  std::map<std::string, std::set<int>> isolated_contexts_;
++  std::map<std::string, std::string> downloads_;
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
+@@ -365,8 +598,9 @@
+   scoped_refptr<base::SequencedTaskRunner> ui =
+       content::GetUIThreadTaskRunner({});
+   std::string buffer;
++  size_t scanned = 0;
+   std::array<char, 65536> chunk;
+-  while (true) {
++  while (buffer.size() <= kMaxMessageBytes) {
+     ssize_t read_bytes =
+         HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
+     if (read_bytes <= 0) {
+@@ -374,13 +608,15 @@
+     }
+     buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
+     size_t start = 0;
+-    for (size_t newline; (newline = buffer.find('\n', start)) != std::string::npos;
+-         start = newline + 1) {
++    for (size_t newline;
++         (newline = buffer.find('\n', scanned)) != std::string::npos;
++         start = scanned = newline + 1) {
+       ui->PostTask(FROM_HERE,
+                    base::BindOnce(&Connection::HandleLine, connection,
+                                   buffer.substr(start, newline - start)));
+     }
+     buffer.erase(0, start);
++    scanned = buffer.size();
+   }
+   ui->PostTask(FROM_HERE, base::BindOnce(&Connection::Close, connection));
+ }
 --- /dev/null
 +++ b/chrome/browser/devtools/open_eyes_agent_hub.h
 @@ -0,0 +1,65 @@

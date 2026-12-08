@@ -216,7 +216,7 @@ agent that is itself compromised: it has a shell and could edit the policy file.
 | `press <key>` | Press a key |
 | `select <@N> <option>` | Choose an option by its text in a dropdown (native or custom) |
 | `hover <@N>` | Move the mouse over an element and report the menu or tooltip that appeared |
-| `upload <@N> <file...>` | Attach local files to a file input, after you allow it; downloads are saved to `~/Downloads/open-eyes` |
+| `upload <@N> <file...>` | Attach local files to a file input, after you allow it; downloads are saved to `~/Downloads/open-eyes`, or in open-eyes Browser where your downloads go (it asks you where to save each one unless you turn that off in its settings) |
 | `scroll [@N] [down\|up] [pixels]` | Scroll the page, or the list holding `@N`, and show what is on screen |
 | `screenshot [path] [--scope @N]` | Save a PNG of the page, or of one element, and print its path |
 | `eval <js>` | Evaluate JavaScript in the page |

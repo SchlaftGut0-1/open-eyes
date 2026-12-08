@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createConnection, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -29,6 +29,7 @@ const env = {
   OPEN_EYES_PORT: String(9900 + Math.floor(Math.random() * 90)),
   OPEN_EYES_SLOWMO: "0",
   OPEN_EYES_CONFIRM: "never",
+  HOME: root,
   XDG_STATE_HOME: join(root, "state"),
   XDG_DATA_HOME: join(root, "data"),
   XDG_CONFIG_HOME: join(root, "config"),
@@ -43,6 +44,9 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
   let browser: ChildProcess;
 
   before(async () => {
+    // With a desktop portal running, the save prompt would wait for an answer nobody gives.
+    mkdirSync(join(profile, "Default"), { recursive: true });
+    writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({ download: { prompt_for_download: false } }));
     browser = spawn(BROWSER, [`--user-data-dir=${profile}`, "--ozone-platform=headless", "--window-size=1280,800", "--no-first-run", PAGE], { env, stdio: "ignore" });
     for (let i = 0; i < 200 && !(await cli("status")).startsWith("browser: open-eyes Browser"); i++) await sleep(100);
   });
@@ -86,11 +90,96 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
     assert.equal(statSync(socket).mode & 0o777, 0o600);
   });
 
+  test("a message larger than 16 MiB closes the connection", { timeout: 10_000 }, async () => {
+    const connection = createConnection(socket);
+    const closed = new Promise((resolve) => connection.once("close", resolve));
+    connection.on("error", () => {});
+    connection.write("x".repeat((16 << 20) + 1));
+    await closed;
+  });
+
+  test("the agent's downloads go where the user's do, and it cannot send them elsewhere", async () => {
+    const server = createServer((request, response) => {
+      if (request.url === "/file") return response.end("hello from open-eyes");
+      response.setHeader("content-type", "text/html");
+      if (request.url === "/mine") return response.end(`<a href="/file" download="mine.txt">Mine</a>`);
+      response.end(request.url === "/child" ? `<a href="/file" download="notes.txt">Download notes</a>` : `<iframe src="/child"></iframe>`);
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const cdp = await CDP.connect(`unix:${socket}`);
+    try {
+      await cli("open", `http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+      const line = (await cli("snapshot")).split("\n").find((l) => l.includes("Download notes")) ?? "";
+      const saved = (await cli("click", line.match(/@\d+$/)?.[0] ?? "")).match(/\ndownloaded (.+)$/)?.[1] ?? "";
+      assert.equal(dirname(saved), join(env.HOME, "Downloads"), "a download from a frame of the agent's tab is reported");
+      assert.equal(readFileSync(saved, "utf8"), "hello from open-eyes");
+      const elsewhere = /open-eyes Browser saves downloads where the user chose/;
+      await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: root }), elsewhere);
+      await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "default", browserContextId: "0".repeat(32) }), elsewhere);
+
+      const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mine` });
+      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      await cdp.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
+      let reported = false;
+      cdp.on("Browser.downloadWillBegin", () => (reported = true));
+      await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
+      let frame = { id: "", url: "" };
+      for (let i = 0; i < 50 && !frame.url.endsWith("/mine"); i++, await sleep(100)) {
+        ({ frame } = (await cdp.send<{ frameTree: { frame: typeof frame } }>("Page.getFrameTree", {}, sessionId)).frameTree);
+      }
+      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frame.id }, sessionId);
+      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "mine.txt")); i++) {
+        await cdp.send("Runtime.evaluate", { expression: "document.querySelector('a')?.click()", contextId: executionContextId }, sessionId);
+        await sleep(200);
+      }
+      assert.ok(existsSync(join(env.HOME, "Downloads", "mine.txt")), "the download in the user's tab happened");
+      assert.equal(reported, false, "the agent does not see a download in a tab the user controls");
+
+      await cdp.send("Runtime.evaluate", { expression: "window.open('/child')", contextId: executionContextId, userGesture: true }, sessionId);
+      await sleep(1000);
+      const targets = (await cdp.send<{ targetInfos: { url: string }[] }>("Target.getTargets")).targetInfos.map((t) => t.url);
+      assert.ok(!targets.some((url) => url.endsWith("/child")), "a tab the user opens from a tab they control stays theirs");
+    } finally {
+      cdp.close();
+      server.close();
+    }
+  });
+
+  test("a download cut off by a takeover is reported as such", async () => {
+    let requested: () => void = () => {};
+    const started = new Promise<void>((resolve) => (requested = resolve));
+    const slow: import("node:http").ServerResponse[] = [];
+    const server = createServer((request, response) => {
+      if (request.url !== "/slow") return response.end(`<a href="/slow">Slow file</a>`);
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=slow.bin", "content-length": "1000000" });
+      response.write("a".repeat(4096)); // Past MIME sniffing, so the download starts.
+      slow.push(response);
+      requested();
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const cdp = await CDP.connect(`unix:${socket}`);
+    try {
+      await cli("open", url, "--space", "slow");
+      const line = (await cli("snapshot", "--space", "slow")).split("\n").find((l) => l.includes("Slow file")) ?? "";
+      const clicking = cli("click", line.match(/@\d+$/)?.[0] ?? "", "--space", "slow");
+      await started;
+      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "slow.bin.crdownload")); i++) await sleep(100);
+      const { targetId } = (await cdp.send<{ targetInfos: { targetId: string; url: string }[] }>("Target.getTargets")).targetInfos.find((t) => t.url === url)!;
+      await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
+      assert.match(await clicking, /the user took control before the download of slow\.bin finished/);
+    } finally {
+      cdp.close();
+      for (const response of slow) response.destroy();
+      server.close();
+    }
+  });
+
   test("the agent reports its steps and cannot act once it hands control to the user", async () => {
     await cli("open", PAGE);
     const cdp = await CDP.connect(`unix:${socket}`);
     try {
-      const [{ targetId }] = (await cdp.send<{ targetInfos: { targetId: string }[] }>("Target.getTargets")).targetInfos;
+      const { targetId } = (await cdp.send<{ targetInfos: { targetId: string; url: string }[] }>("Target.getTargets")).targetInfos.find((t) => t.url === PAGE)!;
       assert.deepEqual(await cdp.send("OpenEyes.step", { targetId, label: "looking" }), { owner: "agent" });
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
       const move = () => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, sessionId);
