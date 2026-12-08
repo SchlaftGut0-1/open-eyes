@@ -30,12 +30,12 @@ export function browserControl(
   return {
     async step(action) {
       const owner = await call("step", { label: action.label });
-      await draw({ type: "action", ...action }, owner);
+      if (owner === "agent") await draw({ type: "action", ...action }, owner);
       return owner;
     },
     async handoff(message) {
       const owner = message === undefined ? await call("owner") : await call("handoff", { message });
-      await draw({ type: "show" }, owner);
+      if (owner === "agent") await draw({ type: "show" }, owner);
       return owner;
     },
     async poll() {

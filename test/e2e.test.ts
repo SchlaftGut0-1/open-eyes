@@ -1171,7 +1171,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       assert.match(await cliError("open", `http://${host}/admin`), /asks for a user name and password \(HTTP authentication\); if the user gives them to you, open http:\/\/USER:PASSWORD@/);
       assert.equal(await cli("open", `http://admin:s3cret-pw@${host}/admin`), `http://${host}/admin`);
-      assert.match(await cli("snapshot"), /heading Inside/);
+      const inside = await cli("snapshot");
+      assert.match(inside, /heading Inside/);
+      assert.match(inside, /^url: http:\/\/127\.0\.0\.1:\d+\/admin\ntitle: ""$/m, "a page without a title has none, and its URL keeps no password");
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
       await cliError("open", `${host}/admin?token=s3cret-pw`);
       await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});

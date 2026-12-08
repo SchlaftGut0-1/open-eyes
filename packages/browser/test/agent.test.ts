@@ -45,7 +45,7 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
     // With a desktop portal running, the save prompt would wait for an answer nobody gives.
     mkdirSync(join(profile, "Default"), { recursive: true });
     writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({ download: { prompt_for_download: false } }));
-    browser = spawn(BROWSER, [`--user-data-dir=${profile}`, "--ozone-platform=headless", "--window-size=1280,800", "--no-first-run", PAGE], { env, stdio: "ignore" });
+    browser = spawn(BROWSER, [`--user-data-dir=${profile}`, "--ozone-platform=headless", "--window-size=1280,800", "--no-first-run", "--disable-popup-blocking", PAGE], { env, stdio: "ignore" });
     for (let i = 0; i < 200 && !(await cli("status")).startsWith("browser: open-eyes Browser"); i++) await sleep(100);
   });
 
@@ -97,10 +97,14 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
   });
 
   test("the agent's downloads go where the user's do, and it cannot send them elsewhere", async () => {
+    let releasePage = () => {};
     const server = createServer((request, response) => {
       if (request.url === "/file") return response.end("hello from open-eyes");
+      if (request.url === "/after-handoff") return void (releasePage = () => response.end());
       response.setHeader("content-type", "text/html");
-      if (request.url === "/mine") return response.end(`<a href="/file" download="mine.txt">Mine</a>`);
+      if (request.url === "/mine") {
+        return response.end(`<a href="/file" download="mine.txt">Mine</a><script>fetch("/after-handoff").then(() => { document.querySelector("a").click(); window.open("/child"); })</script>`);
+      }
       response.end(request.url === "/child" ? `<a href="/file" download="notes.txt">Download notes</a>` : `<iframe src="/child"></iframe>`);
     }).listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
@@ -115,25 +119,18 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: root }), elsewhere);
       await assert.rejects(cdp.send("Browser.setDownloadBehavior", { behavior: "default", browserContextId: "0".repeat(32) }), elsewhere);
 
-      const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mine` });
-      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
       await cdp.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
       let reported = false;
       cdp.on("Browser.downloadWillBegin", () => (reported = true));
+      const asked = new Promise<void>((resolve) => server.on("request", (request) => request.url === "/after-handoff" && resolve()));
+      const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mine` });
       await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
-      let frame = { id: "", url: "" };
-      for (let i = 0; i < 50 && !frame.url.endsWith("/mine"); i++, await sleep(100)) {
-        ({ frame } = (await cdp.send<{ frameTree: { frame: typeof frame } }>("Page.getFrameTree", {}, sessionId)).frameTree);
-      }
-      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frame.id }, sessionId);
-      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "mine.txt")); i++) {
-        await cdp.send("Runtime.evaluate", { expression: "document.querySelector('a')?.click()", contextId: executionContextId }, sessionId);
-        await sleep(200);
-      }
+      await asked;
+      releasePage();
+      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "mine.txt")); i++) await sleep(200);
       assert.ok(existsSync(join(env.HOME, "Downloads", "mine.txt")), "the download in the user's tab happened");
       assert.equal(reported, false, "the agent does not see a download in a tab the user controls");
 
-      await cdp.send("Runtime.evaluate", { expression: "window.open('/child')", contextId: executionContextId, userGesture: true }, sessionId);
       await sleep(1000);
       const targets = (await cdp.send<{ targetInfos: { url: string }[] }>("Target.getTargets")).targetInfos.map((t) => t.url);
       assert.ok(!targets.some((url) => url.endsWith("/child")), "a tab the user opens from a tab they control stays theirs");
@@ -180,21 +177,29 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       const { targetId } = (await cdp.send<{ targetInfos: { targetId: string; url: string }[] }>("Target.getTargets")).targetInfos.find((t) => t.url === PAGE)!;
       assert.deepEqual(await cdp.send("OpenEyes.step", { targetId, label: "looking" }), { owner: "agent" });
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      const overlays = async () => {
+        const { root } = await cdp.send<{ root: { nodeId: number } }>("DOM.getDocument", {}, sessionId);
+        return (await cdp.send<{ nodeIds: number[] }>("DOM.querySelectorAll", { nodeId: root.nodeId, selector: "#__open_eyes__" }, sessionId)).nodeIds.length;
+      };
+      assert.equal(await overlays(), 1, "the agent shows what it does in the page");
       const move = () => cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, sessionId);
       await move();
       assert.deepEqual(await cdp.send("OpenEyes.handoff", { targetId, message: "Log in" }), { owner: "user" });
+      for (let i = 0; i < 20 && (await overlays()); i++) await sleep(100);
+      assert.equal(await overlays(), 0, "the browser takes the agent's overlay away");
       await assert.rejects(move(), /the user has taken control/);
       assert.deepEqual(await cdp.send("OpenEyes.step", { targetId, label: "looking" }), { owner: "user" });
       await assert.rejects(cli("press", "Tab"), /the user has taken control of the agent window/);
       assert.match(await cli("status"), /in control: the user/);
-      assert.match(await cli("snapshot"), /Hello/, "the agent can still read the page");
+      assert.match(await cli("snapshot"), /^url: file:.*webdriver\.html\ntitle: ".*"[\s\S]*Hello/, "the agent can still read the page");
+      assert.equal(await overlays(), 0, "and draws nothing in it");
       await assert.rejects(cdp.send("OpenEyes.step", { targetId: "0".repeat(32), label: "looking" }), /No target with given id found/);
     } finally {
       cdp.close();
     }
   });
 
-  test("once the user has control, the agent can only read the tab and draw its overlay", async () => {
+  test("once the user has control, the agent can only read the tab", async () => {
     // Two sites, so the iframe runs in its own process with its own session.
     const server = createServer((request, response) => {
       response.setHeader("content-type", "text/html");
@@ -226,10 +231,10 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       await assert.rejects(cdp.send("Target.closeTarget", { targetId }), taken);
 
       const { frameTree } = await cdp.send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree", {}, sessionId);
-      const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "open-eyes" }, sessionId);
-      const drawn = await cdp.send("Runtime.evaluate", { expression: "1 + 1", contextId: executionContextId, returnByValue: true }, sessionId);
-      assert.equal(drawn.result.value, 2, "the overlay can still be drawn");
-      await assert.rejects(cdp.send("Runtime.evaluate", { expression: "1 + 1", contextId: executionContextId + 1000 }, sessionId), taken);
+      await assert.rejects(cdp.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "open-eyes" }, sessionId), taken);
+      await assert.rejects(cdp.send("Runtime.evaluate", { expression: "1 + 1", contextId: 1 }, sessionId), taken, "no script in any world");
+      await assert.rejects(cdp.send("Runtime.callFunctionOn", { functionDeclaration: "() => 1", executionContextId: 1 }, sessionId), taken);
+      assert.ok((await cdp.send<{ cssLayoutViewport: object }>("Page.getLayoutMetrics", {}, sessionId)).cssLayoutViewport, "the viewport can be read");
       await assert.rejects(cdp.send("Runtime.evaluate", { expression: "1" }, "not-a-session"), /No session with given id found/);
     } finally {
       cdp.close();

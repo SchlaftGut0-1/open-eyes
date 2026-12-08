@@ -140,7 +140,7 @@
        "Target.setDiscoverTargets", "Target.getTargets",
        "Target.createTarget",     "Target.detachFromTarget",
    };
-@@ -199,6 +257,52 @@
+@@ -199,6 +257,53 @@
    return method + " is not available in open-eyes Browser";
  }
  
@@ -155,8 +155,9 @@
 +      "DOM.querySelectorAll",       "DOM.resolveNode",
 +      "DOMSnapshot.captureSnapshot", "Emulation.setFocusEmulationEnabled",
 +      "Network.enable",
-+      "Page.captureScreenshot",     "Page.createIsolatedWorld",
-+      "Page.enable",                "Page.getFrameTree",
++      "Page.captureScreenshot",     "Page.enable",
++      "Page.getFrameTree",          "Page.getLayoutMetrics",
++      "Page.getNavigationHistory",
 +      "Runtime.enable",             "Runtime.runIfWaitingForDebugger",
 +      "Target.detachFromTarget",    "Target.setAutoAttach",
 +  };
@@ -193,7 +194,7 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -218,7 +322,8 @@
+@@ -218,7 +323,8 @@
  
  // One CLI connection: its own browser-level DevTools session, filtered to the
  // agent's tabs.
@@ -203,7 +204,7 @@
   public:
    using OnClose = base::OnceCallback<void(Connection*)>;
  
-@@ -231,6 +336,7 @@
+@@ -231,6 +337,7 @@
          host_(NewBrowserSession()),
          on_close_(std::move(on_close)) {
      host_->AttachClient(this);
@@ -211,7 +212,7 @@
      if (reader_->Start()) {
        reader_->task_runner()->PostTask(
            FROM_HERE,
-@@ -239,6 +345,7 @@
+@@ -239,6 +346,7 @@
    }
  
    ~Connection() override {
@@ -219,7 +220,7 @@
      host_->DetachClient(this);
      shutdown(fd_->data.get(), SHUT_RDWR);
      // Joining the reader thread blocks, which the UI thread must not do.
-@@ -259,21 +366,47 @@
+@@ -259,20 +367,43 @@
      if (!id || !method) {
        return;
      }
@@ -254,8 +255,7 @@
 +      if (tab == tab_by_session_.end()) {
 +        refusal = "No session with given id found";
 +      } else if (UserInControl(&tab->second) &&
-+                 !AllowedWhileUserInControl(*method) &&
-+                 !EvaluatesInIsolatedWorld(*session, *method, *command)) {
++                 !AllowedWhileUserInControl(*method)) {
 +        refusal = kUserInControl;
 +      }
 +    }
@@ -271,16 +271,12 @@
 +    }
 +    if (!session) {
        pending_[*id] = *method;
-+    } else if (*method == "Page.createIsolatedWorld") {
-+      world_requests_.insert({*session, *id});
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
-   }
-@@ -291,22 +424,38 @@
+@@ -291,22 +422,31 @@
      if (!parsed) {
        return;
      }
--    if (parsed->FindString("sessionId")) {
 +    const std::string* method = parsed->FindString("method");
 +    if (method && *method == "Target.attachedToTarget") {
 +      MapSessionToTab(parsed->FindString("sessionId"), *parsed);
@@ -288,16 +284,9 @@
 +      if (const std::string* gone =
 +              parsed->FindStringByDottedPath("params.sessionId")) {
 +        tab_by_session_.erase(*gone);
-+        isolated_contexts_.erase(*gone);
 +      }
 +    }
-+    if (const std::string* session = parsed->FindString("sessionId")) {
-+      std::optional<int> id = parsed->FindInt("id");
-+      std::optional<int> context =
-+          parsed->FindIntByDottedPath("result.executionContextId");
-+      if (id && world_requests_.erase({*session, *id}) && context) {
-+        isolated_contexts_[*session].insert(*context);
-+      }
+     if (parsed->FindString("sessionId")) {
        Write(std::string(text));
        return;
      }
@@ -319,7 +308,7 @@
          if (base::ListValue* infos =
                  parsed->FindListByDottedPath("result.targetInfos")) {
            infos->EraseIf([](const base::Value& info) {
-@@ -319,7 +468,25 @@
+@@ -319,7 +459,25 @@
        Write(std::string(text));
        return;
      }
@@ -346,7 +335,7 @@
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -335,6 +502,25 @@
+@@ -335,6 +493,25 @@
      Write(std::string(text));
    }
  
@@ -372,7 +361,7 @@
    void AgentHostClosed(DevToolsAgentHost* agent_host) override {
      content::GetUIThreadTaskRunner({})->PostTask(
          FROM_HERE,
-@@ -351,12 +537,60 @@
+@@ -351,12 +528,47 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -392,17 +381,6 @@
 +    if (tab != tab_by_session_.end()) {
 +      tab_by_session_[*session] = tab->second;
 +    }
-+  }
-+
-+  bool EvaluatesInIsolatedWorld(const std::string& session,
-+                       const std::string& method,
-+                       const base::DictValue& command) const {
-+    std::optional<int> context =
-+        command.FindIntByDottedPath("params.contextId");
-+    auto contexts = isolated_contexts_.find(session);
-+    return method == "Runtime.evaluate" && context &&
-+           contexts != isolated_contexts_.end() &&
-+           contexts->second.contains(*context);
 +  }
 +
 +  void WriteError(int id,
@@ -427,13 +405,11 @@
    OnClose on_close_;
    std::map<int, std::string> pending_;
 +  std::map<std::string, std::string> tab_by_session_;
-+  std::set<std::pair<std::string, int>> world_requests_;
-+  std::map<std::string, std::set<int>> isolated_contexts_;
 +  std::map<std::string, std::string> downloads_;
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +599,9 @@
+@@ -365,8 +577,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -444,7 +420,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +609,15 @@
+@@ -374,13 +587,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;
@@ -742,7 +718,7 @@
 +#endif  // CHROME_BROWSER_UI_VIEWS_SIDE_PANEL_OPEN_EYES_AGENT_OPEN_EYES_AGENT_SIDE_PANEL_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/side_panel/open_eyes_agent/open_eyes_agent_side_panel.cc
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,193 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -766,8 +742,10 @@
 +#include "chrome/browser/ui/side_panel/side_panel_entry.h"
 +#include "chrome/browser/ui/side_panel/side_panel_registry.h"
 +#include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
++#include "chrome/common/chrome_isolated_world_ids.h"
 +#include "components/tabs/public/tab_interface.h"
 +#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/web_contents.h"
 +#include "ui/views/controls/button/md_text_button.h"
 +#include "ui/views/controls/label.h"
@@ -884,6 +862,9 @@
 +  base::CallbackListSubscription active_tab_subscription_;
 +};
 +
++constexpr char16_t kRemoveCliOverlay[] =
++    u"document.getElementById('__open_eyes__')?.remove()";
++
 +class TabMarker : public AgentHub::Observer {
 + public:
 +  TabMarker() { AgentHub::Get().AddObserver(this); }
@@ -892,6 +873,12 @@
 +    scoped_refptr<content::DevToolsAgentHost> host =
 +        content::DevToolsAgentHost::GetForId(target_id);
 +    content::WebContents* contents = host ? host->GetWebContents() : nullptr;
++    bool user = AgentHub::Get().OwnerOf(target_id) == AgentHub::Owner::kUser;
++    if (contents && user) {
++      contents->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
++          kRemoveCliOverlay, base::NullCallback(),
++          ISOLATED_WORLD_ID_CHROME_INTERNAL);
++    }
 +    tabs::TabInterface* tab =
 +        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
 +    tabs::TabAlertController* alerts =
@@ -900,9 +887,8 @@
 +      return;
 +    }
 +    alerts->OnActorTabIndicatorStateChanged(
-+        AgentHub::Get().OwnerOf(target_id) == AgentHub::Owner::kUser
-+            ? actor::ui::TabIndicatorStatus::kStatic
-+            : actor::ui::TabIndicatorStatus::kDynamic);
++        user ? actor::ui::TabIndicatorStatus::kStatic
++             : actor::ui::TabIndicatorStatus::kDynamic);
 +  }
 +};
 +
