@@ -55,7 +55,7 @@ export function spaces(): string[] {
 export function socketPathFor(key: string): string {
   const id = createHash("sha256").update(key).digest("hex").slice(0, 12);
   if (process.platform === "win32") return `\\\\.\\pipe\\open-eyes-${id}`;
-  return join(process.env.XDG_RUNTIME_DIR ?? stateDir, `open-eyes-${id}.sock`);
+  return join(process.env.XDG_RUNTIME_DIR || stateDir, `open-eyes-${id}.sock`);
 }
 
 /** Where the daemon listens. */

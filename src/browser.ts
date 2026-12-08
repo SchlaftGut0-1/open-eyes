@@ -39,7 +39,7 @@ const appProfile = process.env.OPEN_EYES_BROWSER_PROFILE ?? join(process.env.XDG
 function appSocketPath(): string {
   const id = createHash("sha256").update(appProfile).digest("hex").slice(0, 12);
   if (process.platform === "win32") return `\\\\.\\pipe\\open-eyes-browser-${id}`;
-  return join(process.env.XDG_RUNTIME_DIR ?? appProfile, `open-eyes-browser-${id}.sock`);
+  return join(process.env.XDG_RUNTIME_DIR || appProfile, `open-eyes-browser-${id}.sock`);
 }
 
 const appEndpointUrl = () => `unix:${appSocketPath()}`;

@@ -33,12 +33,10 @@ const env = {
   XDG_STATE_HOME: join(root, "state"),
   XDG_DATA_HOME: join(root, "data"),
   XDG_CONFIG_HOME: join(root, "config"),
+  XDG_RUNTIME_DIR: "",
 };
 const cli = async (...args: string[]) => (await promisify(execFile)(process.execPath, [CLI, ...args], { env })).stdout.trim();
-const socket = join(
-  process.env.XDG_RUNTIME_DIR ?? profile,
-  `open-eyes-browser-${createHash("sha256").update(profile).digest("hex").slice(0, 12)}.sock`,
-);
+const socket = join(profile, `open-eyes-browser-${createHash("sha256").update(profile).digest("hex").slice(0, 12)}.sock`);
 
 describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSync(BROWSER) && `no build at ${BROWSER}` }, () => {
   let browser: ChildProcess;

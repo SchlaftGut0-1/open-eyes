@@ -81,7 +81,15 @@
  scoped_refptr<DevToolsAgentHost> NewBrowserSession() {
    return DevToolsAgentHost::CreateForBrowser(
        nullptr, DevToolsAgentHost::CreateServerSocketCallback());
-@@ -135,12 +179,16 @@
+@@ -107,6 +151,7 @@
+     if (!AgentTargets().insert(target_id).second) {
+       return;
+     }
++    AgentHub::Get().Adopt(target_id);
+     int id = next_id_++;
+     attaching_.insert(id);
+     base::DictValue params;
+@@ -135,12 +180,16 @@
      const std::string* method = parsed->FindString("method");
      const base::DictValue* info =
          parsed->FindDictByDottedPath("params.targetInfo");
@@ -104,7 +112,7 @@
      }
    }
  
-@@ -161,7 +209,7 @@
+@@ -161,7 +210,7 @@
    if (IsAgentTarget(target_id)) {
      return true;
    }
@@ -113,7 +121,7 @@
      Automation::Get().Adopt(*target_id);
      return true;
    }
-@@ -178,8 +226,17 @@
+@@ -178,8 +227,17 @@
      }
      return std::nullopt;
    }
@@ -132,7 +140,7 @@
        "Target.setDiscoverTargets", "Target.getTargets",
        "Target.createTarget",     "Target.detachFromTarget",
    };
-@@ -199,6 +256,52 @@
+@@ -199,6 +257,52 @@
    return method + " is not available in open-eyes Browser";
  }
  
@@ -185,7 +193,7 @@
  void WriteLine(scoped_refptr<SharedFd> fd, std::string line) {
    line.push_back('\n');
    size_t written = 0;
-@@ -218,7 +321,8 @@
+@@ -218,7 +322,8 @@
  
  // One CLI connection: its own browser-level DevTools session, filtered to the
  // agent's tabs.
@@ -195,7 +203,7 @@
   public:
    using OnClose = base::OnceCallback<void(Connection*)>;
  
-@@ -231,6 +335,7 @@
+@@ -231,6 +336,7 @@
          host_(NewBrowserSession()),
          on_close_(std::move(on_close)) {
      host_->AttachClient(this);
@@ -203,7 +211,7 @@
      if (reader_->Start()) {
        reader_->task_runner()->PostTask(
            FROM_HERE,
-@@ -239,6 +344,7 @@
+@@ -239,6 +345,7 @@
    }
  
    ~Connection() override {
@@ -211,7 +219,7 @@
      host_->DetachClient(this);
      shutdown(fd_->data.get(), SHUT_RDWR);
      // Joining the reader thread blocks, which the UI thread must not do.
-@@ -259,21 +365,47 @@
+@@ -259,21 +366,47 @@
      if (!id || !method) {
        return;
      }
@@ -268,7 +276,7 @@
      }
      host_->DispatchProtocolMessage(this, base::as_byte_span(line));
    }
-@@ -291,22 +423,38 @@
+@@ -291,22 +424,38 @@
      if (!parsed) {
        return;
      }
@@ -311,7 +319,7 @@
          if (base::ListValue* infos =
                  parsed->FindListByDottedPath("result.targetInfos")) {
            infos->EraseIf([](const base::Value& info) {
-@@ -319,7 +467,25 @@
+@@ -319,7 +468,25 @@
        Write(std::string(text));
        return;
      }
@@ -338,7 +346,7 @@
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -335,6 +501,25 @@
+@@ -335,6 +502,25 @@
      Write(std::string(text));
    }
  
@@ -364,7 +372,7 @@
    void AgentHostClosed(DevToolsAgentHost* agent_host) override {
      content::GetUIThreadTaskRunner({})->PostTask(
          FROM_HERE,
-@@ -351,12 +536,60 @@
+@@ -351,12 +537,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -425,7 +433,7 @@
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +598,9 @@
+@@ -365,8 +599,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -436,7 +444,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +608,15 @@
+@@ -374,13 +609,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;
@@ -456,7 +464,7 @@
  }
 --- /dev/null
 +++ b/chrome/browser/devtools/open_eyes_agent_hub.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -500,6 +508,7 @@
 +  AgentHub& operator=(const AgentHub&) = delete;
 +  ~AgentHub();
 +
++  void Adopt(const std::string& target_id);
 +  Owner AddStep(const std::string& target_id, std::string label);
 +  Owner Handoff(const std::string& target_id, std::string message);
 +  Owner OwnerOf(const std::string& target_id) const;
@@ -524,7 +533,7 @@
 +#endif  // CHROME_BROWSER_DEVTOOLS_OPEN_EYES_AGENT_HUB_H_
 --- /dev/null
 +++ b/chrome/browser/devtools/open_eyes_agent_hub.cc
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,100 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -551,6 +560,12 @@
 +
 +AgentHub::AgentHub() = default;
 +AgentHub::~AgentHub() = default;
++
++void AgentHub::Adopt(const std::string& target_id) {
++  if (tabs_.try_emplace(target_id).second) {
++    Notify(target_id);
++  }
++}
 +
 +AgentHub::Owner AgentHub::AddStep(const std::string& target_id,
 +                                  std::string label) {
