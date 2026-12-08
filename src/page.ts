@@ -1185,6 +1185,8 @@ export class Page {
     const stopProgress = this.#cdp.on("Browser.downloadProgress", (p) => {
       if (began && p.guid === began.guid && p.state !== "inProgress") ({ state, filePath } = p);
     });
+    let takenOver = false;
+    const stopTakeover = this.#cdp.on("OpenEyes.downloadTakenOver", (p) => (takenOver ||= p.guid === began?.guid));
     try {
       if (this.#browserDecides) {
         await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
@@ -1195,11 +1197,9 @@ export class Page {
       const result = await run();
       if (!began) return result;
       const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-      for (let i = 1; !state && Date.now() < deadline; i++) {
-        await sleep(100);
-        if (this.#browserDecides && i % 10 === 0 && (await this.#control.owner().catch(() => null)) === "user") {
-          return `${result}\nthe user took control before the download of ${began.name} finished; it may still be saved, so check before downloading it again`;
-        }
+      while (!state && !takenOver && Date.now() < deadline) await sleep(100);
+      if (!state && takenOver) {
+        return `${result}\nthe user took control before the download of ${began.name} finished; it may still be saved, so check before downloading it again`;
       }
       if (state !== "completed") {
         const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it" : "timed out");
@@ -1220,6 +1220,7 @@ export class Page {
     } finally {
       stopBegin();
       stopProgress();
+      stopTakeover();
       await this.#cdp.send("Browser.setDownloadBehavior", { behavior: "default" }).catch(() => {});
     }
   }

@@ -338,22 +338,33 @@
      if (method && method->starts_with("Target.") &&
          *method != "Target.attachedToTarget" &&
          *method != "Target.detachedFromTarget") {
-@@ -335,6 +501,14 @@
+@@ -335,6 +501,25 @@
      Write(std::string(text));
    }
  
 +  void OnAgentTabChanged(const std::string& target_id) override {
-+    if (UserInControl(&target_id)) {
-+      std::erase_if(downloads_, [&](const auto& download) {
-+        return download.second == target_id;
-+      });
++    if (!UserInControl(&target_id)) {
++      return;
++    }
++    for (auto it = downloads_.begin(); it != downloads_.end();) {
++      if (it->second != target_id) {
++        ++it;
++        continue;
++      }
++      base::DictValue params;
++      params.Set("guid", it->first);
++      base::DictValue event;
++      event.Set("method", "OpenEyes.downloadTakenOver");
++      event.Set("params", std::move(params));
++      Write(base::WriteJson(event).value_or("{}"));
++      it = downloads_.erase(it);
 +    }
 +  }
 +
    void AgentHostClosed(DevToolsAgentHost* agent_host) override {
      content::GetUIThreadTaskRunner({})->PostTask(
          FROM_HERE,
-@@ -351,12 +525,60 @@
+@@ -351,12 +536,60 @@
                        base::BindOnce(&WriteLine, fd_, std::move(line)));
    }
  
@@ -414,7 +425,7 @@
    base::WeakPtrFactory<Connection> weak_factory_{this};
  };
  
-@@ -365,8 +587,9 @@
+@@ -365,8 +598,9 @@
    scoped_refptr<base::SequencedTaskRunner> ui =
        content::GetUIThreadTaskRunner({});
    std::string buffer;
@@ -425,7 +436,7 @@
      ssize_t read_bytes =
          HANDLE_EINTR(read(fd->data.get(), chunk.data(), chunk.size()));
      if (read_bytes <= 0) {
-@@ -374,13 +597,15 @@
+@@ -374,13 +608,15 @@
      }
      buffer.append(chunk.data(), static_cast<size_t>(read_bytes));
      size_t start = 0;
