@@ -9,6 +9,18 @@ cache="${build}/download_cache"
 src="${build}/src"
 out="${src}/out/Default"
 mkdir -p "${cache}"
+mode=""
+case "${1:-}" in --clean | --accept) mode="$1"; shift ;; esac
+
+inputs="$(cd "${root}" && find ungoogled-chromium/{chromium_version.txt,revision.txt,downloads.ini,pruning.list,domain_regex.list,domain_substitution.list,patches} \
+    patches scripts/rename.py -type f -print0 | sort -z | xargs -0 sha256sum)"
+
+if [ -f "${src}/.preparing" ]; then
+    echo "The last run stopped while preparing the source; starting again from clean sources." >&2
+fi
+if [ "${mode}" = --clean ] || [ -f "${src}/.preparing" ] || [ ! -f "${src}/.downloaded.stamp" ]; then
+    rm -rf "${src}"
+fi
 
 if [ ! -f "${src}/.downloaded.stamp" ]; then
     "${ungoogled}/utils/downloads.py" retrieve -i "${ungoogled}/downloads.ini" -c "${cache}"
@@ -16,13 +28,14 @@ if [ ! -f "${src}/.downloaded.stamp" ]; then
     touch "${src}/.downloaded.stamp"
 fi
 
-if [ ! -f "${src}/.patched.stamp" ]; then
-    "${ungoogled}/utils/prune_binaries.py" "${src}" "${ungoogled}/pruning.list"
-    "${ungoogled}/utils/patches.py" apply "${src}" "${ungoogled}/patches" "${root}/patches"
-    touch "${src}/.patched.stamp"
+if [ "${mode}" = --accept ]; then
+    printf '%s\n' "${inputs}" > "${src}/.prepared"
 fi
 
-if [ ! -f "${src}/.domsub.stamp" ]; then
+if [ ! -f "${src}/.prepared" ]; then
+    touch "${src}/.preparing"
+    "${ungoogled}/utils/prune_binaries.py" "${src}" "${ungoogled}/pruning.list"
+    "${ungoogled}/utils/patches.py" apply "${src}" "${ungoogled}/patches" "${root}/patches"
     "${ungoogled}/utils/domain_substitution.py" apply -r "${ungoogled}/domain_regex.list" -f "${ungoogled}/domain_substitution.list" "${src}"
     # Domain substitution also rewrites where the build fetches its own toolchain and sysroot.
     sed -i 's/commondatastorage.9oo91eapis.qjz9zk/commondatastorage.googleapis.com/g' \
@@ -30,12 +43,15 @@ if [ ! -f "${src}/.domsub.stamp" ]; then
     sed -i 's/chromium.9oo91esource.qjz9zk/chromium.googlesource.com/g' \
         "${src}/tools/clang/scripts/build.py" "${src}/tools/rust/build_rust.py" "${src}/tools/rust/build_bindgen.py"
     sed -i 's/chrome-infra-packages.8pp2p8t.qjz9zk/chrome-infra-packages.appspot.com/g' "${src}/tools/rust/build_rust.py"
-    touch "${src}/.domsub.stamp"
-fi
-
-if [ ! -f "${src}/.rename.stamp" ]; then
     "${root}/scripts/rename.py" "${src}"
-    touch "${src}/.rename.stamp"
+    printf '%s\n' "${inputs}" > "${src}/.prepared"
+    rm "${src}/.preparing"
+elif ! printf '%s\n' "${inputs}" | cmp -s - "${src}/.prepared"; then
+    echo "${src} was prepared from other patches or another Chromium version. Changed:" >&2
+    printf '%s\n' "${inputs}" | diff "${src}/.prepared" - | sed -n 's/^[<>] [0-9a-f]*  /  /p' | sort -u >&2
+    echo "Run build.sh --clean to start again from clean sources (downloads are kept)," >&2
+    echo "or build.sh --accept if you already made these changes in ${src}." >&2
+    exit 1
 fi
 
 if [ ! -f "${src}/.toolchain.stamp" ]; then
