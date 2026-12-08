@@ -49,9 +49,15 @@ packages/browser/scripts/build.sh
 ```
 
 The source and the build go to `~/.cache/open-eyes-browser` (set
-`OPEN_EYES_CHROMIUM_BUILD` to use another folder). Each step leaves a stamp there, so a
-stopped build picks up where it left off. The browser ends up in
-`out/Default/chrome`.
+`OPEN_EYES_CHROMIUM_BUILD` to use another folder). The browser ends up in
+`out/Default/chrome`. A stopped build picks up where it left off, except that a source
+preparation (pruning, patches, domain substitution, renaming) stopped halfway starts again
+from clean sources.
+
+When the Chromium version, a patch or the renaming script changes after the source was
+prepared, `build.sh` lists what changed and stops. `build.sh --clean` starts again from
+clean sources, which means a full build; downloads are kept. `build.sh --accept` keeps the
+source as it is, for when you made the same changes in `src/` yourself.
 
 ## Moving to a new Chromium release
 
