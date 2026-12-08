@@ -1195,7 +1195,12 @@ export class Page {
       const result = await run();
       if (!began) return result;
       const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-      while (!state && Date.now() < deadline) await sleep(100);
+      for (let i = 1; !state && Date.now() < deadline; i++) {
+        await sleep(100);
+        if (this.#browserDecides && i % 10 === 0 && (await this.#control.owner().catch(() => null)) === "user") {
+          return `${result}\nthe user took control before the download of ${began.name} finished; it may still be saved, so check before downloading it again`;
+        }
+      }
       if (state !== "completed") {
         const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it" : "timed out");
         return `${result}\nthe download of ${began.name} did not finish (${why})`;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -44,6 +44,9 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
   let browser: ChildProcess;
 
   before(async () => {
+    // With a desktop portal running, the save prompt would wait for an answer nobody gives.
+    mkdirSync(join(profile, "Default"), { recursive: true });
+    writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify({ download: { prompt_for_download: false } }));
     browser = spawn(BROWSER, [`--user-data-dir=${profile}`, "--ozone-platform=headless", "--window-size=1280,800", "--no-first-run", PAGE], { env, stdio: "ignore" });
     for (let i = 0; i < 200 && !(await cli("status")).startsWith("browser: open-eyes Browser"); i++) await sleep(100);
   });
@@ -138,6 +141,36 @@ describe("the CLI drives open-eyes Browser built on Chromium", { skip: !existsSy
       assert.ok(!targets.some((url) => url.endsWith("/child")), "a tab the user opens from a tab they control stays theirs");
     } finally {
       cdp.close();
+      server.close();
+    }
+  });
+
+  test("a download cut off by a takeover is reported as such", async () => {
+    let requested: () => void = () => {};
+    const started = new Promise<void>((resolve) => (requested = resolve));
+    const slow: import("node:http").ServerResponse[] = [];
+    const server = createServer((request, response) => {
+      if (request.url !== "/slow") return response.end(`<a href="/slow">Slow file</a>`);
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=slow.bin", "content-length": "1000000" });
+      response.write("a".repeat(4096)); // Past MIME sniffing, so the download starts.
+      slow.push(response);
+      requested();
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const cdp = await CDP.connect(`unix:${socket}`);
+    try {
+      await cli("open", url, "--space", "slow");
+      const line = (await cli("snapshot", "--space", "slow")).split("\n").find((l) => l.includes("Slow file")) ?? "";
+      const clicking = cli("click", line.match(/@\d+$/)?.[0] ?? "", "--space", "slow");
+      await started;
+      for (let i = 0; i < 50 && !existsSync(join(env.HOME, "Downloads", "slow.bin.crdownload")); i++) await sleep(100);
+      const { targetId } = (await cdp.send<{ targetInfos: { targetId: string; url: string }[] }>("Target.getTargets")).targetInfos.find((t) => t.url === url)!;
+      await cdp.send("OpenEyes.handoff", { targetId, message: "Your turn" });
+      assert.match(await clicking, /the user took control before the download of slow\.bin finished/);
+    } finally {
+      cdp.close();
+      for (const response of slow) response.destroy();
       server.close();
     }
   });
