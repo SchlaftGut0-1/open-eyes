@@ -15,10 +15,15 @@ case "${1:-}" in --clean | --accept) mode="$1"; shift ;; esac
 inputs="$(cd "${root}" && find ungoogled-chromium/{chromium_version.txt,revision.txt,downloads.ini,pruning.list,domain_regex.list,domain_substitution.list,patches} \
     patches scripts/rename.py -type f -print0 | sort -z | xargs -0 sha256sum)"
 
+if [ "${mode}" = --accept ] && { [ -f "${src}/.preparing" ] || [ ! -f "${src}/.downloaded.stamp" ]; }; then
+    echo "There is no prepared source in ${src} to accept; run build.sh without --accept." >&2
+    exit 1
+fi
 if [ -f "${src}/.preparing" ]; then
     echo "The last run stopped while preparing the source; starting again from clean sources." >&2
 fi
 if [ "${mode}" = --clean ] || [ -f "${src}/.preparing" ] || [ ! -f "${src}/.downloaded.stamp" ]; then
+    rm -f "${src}/.downloaded.stamp"
     rm -rf "${src}"
 fi
 
@@ -32,7 +37,11 @@ if [ "${mode}" = --accept ]; then
     printf '%s\n' "${inputs}" > "${src}/.prepared"
 fi
 
-if [ ! -f "${src}/.prepared" ]; then
+if [ ! -f "${src}/.prepared" ] && [ -f "${src}/.patched.stamp" ]; then
+    echo "${src} was prepared by an older build.sh." >&2
+    echo "Run build.sh --accept if it is complete and up to date, or build.sh --clean to start again from clean sources." >&2
+    exit 1
+elif [ ! -f "${src}/.prepared" ]; then
     touch "${src}/.preparing"
     "${ungoogled}/utils/prune_binaries.py" "${src}" "${ungoogled}/pruning.list"
     "${ungoogled}/utils/patches.py" apply "${src}" "${ungoogled}/patches" "${root}/patches"
@@ -48,7 +57,7 @@ if [ ! -f "${src}/.prepared" ]; then
     rm "${src}/.preparing"
 elif ! printf '%s\n' "${inputs}" | cmp -s - "${src}/.prepared"; then
     echo "${src} was prepared from other patches or another Chromium version. Changed:" >&2
-    printf '%s\n' "${inputs}" | diff "${src}/.prepared" - | sed -n 's/^[<>] [0-9a-f]*  /  /p' | sort -u >&2
+    printf '%s\n' "${inputs}" | { diff "${src}/.prepared" - || [ $? -eq 1 ]; } | sed -n 's/^[<>] [0-9a-f]*  /  /p' | sort -u >&2
     echo "Run build.sh --clean to start again from clean sources (downloads are kept)," >&2
     echo "or build.sh --accept if you already made these changes in ${src}." >&2
     exit 1
