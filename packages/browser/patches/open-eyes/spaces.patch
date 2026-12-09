@@ -63,7 +63,7 @@
        tab_strip_draggable_bounds.y());
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/open_eyes_spaces_view.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -102,6 +102,7 @@
 +                            const std::u16string& old_profile_name) override;
 +  void OnProfileAvatarChanged(const base::FilePath& profile_path) override;
 +  void OnProfileThemeColorsChanged(const base::FilePath& profile_path) override;
++  void OnProfileIsOmittedChanged(const base::FilePath& profile_path) override;
 +
 + private:
 +  void Rebuild();
@@ -117,7 +118,7 @@
 +#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACES_VIEW_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/open_eyes_spaces_view.cc
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,141 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -168,7 +169,7 @@
 +    tabs::VerticalTabStripStateController* state_controller,
 +    BrowserWindowInterface* browser)
 +    : state_controller_(state_controller), browser_(browser) {
-+  SetCrossAxisAlignment(views::LayoutAlignment::kStart);
++  SetOrientation(views::LayoutOrientation::kVertical);
 +  SetDefault(views::kMarginsKey, gfx::Insets(2));
 +  observation_.Observe(&Storage());
 +  collapse_subscription_ =
@@ -208,13 +209,16 @@
 +  Rebuild();
 +}
 +
++void OpenEyesSpacesView::OnProfileIsOmittedChanged(
++    const base::FilePath& profile_path) {
++  Rebuild();
++}
++
 +void OpenEyesSpacesView::Rebuild() {
 +  bool collapsed = state_controller_->GetCollapseState() !=
 +                   tabs::VerticalTabStripCollapseState::kExpanded;
-+  SetOrientation(collapsed ? views::LayoutOrientation::kVertical
-+                           : views::LayoutOrientation::kHorizontal);
 +  SetCrossAxisAlignment(collapsed ? views::LayoutAlignment::kCenter
-+                                  : views::LayoutAlignment::kStart);
++                                  : views::LayoutAlignment::kStretch);
 +  RemoveAllChildViews();
 +  const base::FilePath current = browser_->GetProfile()->GetPath();
 +  size_t index = 0;
@@ -235,7 +239,8 @@
 +        collapsed ? name.substr(0, 1) : name);
 +    button->SetTooltipText(name);
 +    button->GetViewAccessibility().SetName(name);
-+    button->SetHorizontalAlignment(gfx::ALIGN_CENTER);
++    button->SetHorizontalAlignment(collapsed ? gfx::ALIGN_CENTER
++                                             : gfx::ALIGN_LEFT);
 +    button->SetMinSize(gfx::Size(kSize, kSize));
 +    button->SetEnabledTextColors(color_utils::GetColorWithMaxContrast(color));
 +    button->SetBackground(
