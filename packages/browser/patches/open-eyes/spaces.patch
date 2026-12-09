@@ -1,0 +1,262 @@
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -3533,6 +3533,8 @@
+       "views/frame/browser_view.cc",
+       "views/frame/horizontal_tab_strip_region_view.cc",
+       "views/frame/horizontal_tab_strip_region_view.h",
++      "views/frame/open_eyes_spaces_view.cc",
++      "views/frame/open_eyes_spaces_view.h",
+       "views/frame/vertical_tab_strip_region_view.cc",
+       "views/frame/vertical_tab_strip_region_view.h",
+     ]
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -36,6 +36,7 @@
+ 
+ class BrowserView;
+ class VerticalTabStripTopContainer;
++class OpenEyesSpacesView;
+ class VerticalTabStripBottomContainer;
+ class VerticalTabStripFocusSwipeController;
+ class ShadowFrameView;
+@@ -260,6 +261,7 @@
+   raw_ptr<VerticalTabStripTopContainer> top_button_container_ = nullptr;
+   raw_ptr<views::Separator> top_button_separator_ = nullptr;
+   raw_ptr<VerticalTabStripBottomContainer> bottom_button_container_ = nullptr;
++  raw_ptr<OpenEyesSpacesView> spaces_view_ = nullptr;
+   raw_ptr<views::View> gemini_button_ = nullptr;
+   raw_ptr<views::ResizeArea> resize_area_ = nullptr;
+   raw_ptr<ShadowFrameView> shadow_frame_ = nullptr;
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -53,6 +53,7 @@
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_utils.h"
+ #include "chrome/browser/ui/views/tabs/shared/drop_arrow.h"
+ #include "chrome/browser/ui/views/tabs/vertical/top_container_button.h"
++#include "chrome/browser/ui/views/frame/open_eyes_spaces_view.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_top_container.h"
+@@ -171,6 +172,15 @@
+               LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
+           region_horizontal_padding, 0, region_horizontal_padding));
+ 
++  spaces_view_ = content_area_view_->AddChildView(
++      std::make_unique<OpenEyesSpacesView>(state_controller_,
++                                           browser_view->browser()));
++  spaces_view_->SetProperty(
++      views::kMarginsKey,
++      gfx::Insets::VH(GetLayoutConstant(
++                          LayoutConstant::kVerticalTabStripCollapsedVerticalPadding),
++                      region_horizontal_padding));
++
+   gemini_button_ =
+       content_area_view_->AddChildView(std::make_unique<views::View>());
+ 
+@@ -946,6 +956,7 @@
+   tab_strip_draggable_bounds.set_height(
+       GetBoundsInScreen().bottom() -
+       bottom_button_container_->GetMinimumSize().height() -
++      spaces_view_->height() -
+       GetLayoutConstant(
+           LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding) -
+       tab_strip_draggable_bounds.y());
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/open_eyes_spaces_view.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The open-eyes Authors
++// Use of this source code is governed by the MIT license.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACES_VIEW_H_
++#define CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACES_VIEW_H_
++
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
++#include "ui/views/layout/flex_layout_view.h"
++
++class BrowserWindowInterface;
++
++namespace tabs {
++class VerticalTabStripStateController;
++}
++
++class OpenEyesSpacesView : public views::FlexLayoutView,
++                           public ProfileAttributesStorage::Observer {
++  METADATA_HEADER(OpenEyesSpacesView, views::FlexLayoutView)
++
++ public:
++  OpenEyesSpacesView(tabs::VerticalTabStripStateController* state_controller,
++                     BrowserWindowInterface* browser);
++  OpenEyesSpacesView(const OpenEyesSpacesView&) = delete;
++  OpenEyesSpacesView& operator=(const OpenEyesSpacesView&) = delete;
++  ~OpenEyesSpacesView() override;
++
++  void OnProfileAdded(const base::FilePath& profile_path) override;
++  void OnProfileWasRemoved(const base::FilePath& profile_path,
++                           const std::u16string& profile_name) override;
++  void OnProfileNameChanged(const base::FilePath& profile_path,
++                            const std::u16string& old_profile_name) override;
++  void OnProfileAvatarChanged(const base::FilePath& profile_path) override;
++  void OnProfileThemeColorsChanged(const base::FilePath& profile_path) override;
++  void OnProfileIsOmittedChanged(const base::FilePath& profile_path) override;
++
++ private:
++  void Rebuild();
++
++  raw_ptr<tabs::VerticalTabStripStateController> state_controller_;
++  raw_ptr<BrowserWindowInterface> browser_;
++  base::CallbackListSubscription collapse_subscription_;
++  base::ScopedObservation<ProfileAttributesStorage,
++                          ProfileAttributesStorage::Observer>
++      observation_{this};
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACES_VIEW_H_
+--- /dev/null
++++ b/chrome/browser/ui/views/frame/open_eyes_spaces_view.cc
+@@ -0,0 +1,141 @@
++// Copyright 2026 The open-eyes Authors
++// Use of this source code is governed by the MIT license.
++
++#include "chrome/browser/ui/views/frame/open_eyes_spaces_view.h"
++
++#include <memory>
++#include <iterator>
++#include <optional>
++
++#include "base/functional/bind.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_window.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/profiles/profile_colors_util.h"
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_id.h"
++#include "ui/gfx/color_utils.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/background.h"
++#include "ui/views/border.h"
++#include "ui/views/controls/button/label_button.h"
++
++namespace {
++
++constexpr int kSize = 24;
++constexpr int kRing = 2;
++constexpr SkColor kPalette[] = {SK_ColorWHITE, 0xFF7C5CFF, 0xFF16A34A,
++                                0xFFF59E0B, 0xFFEF4444, 0xFF0EA5E9};
++
++SkColor ColorOf(const ProfileAttributesEntry& entry, size_t index) {
++  std::optional<ProfileThemeColors> colors =
++      entry.GetProfileThemeColorsIfSet();
++  return colors ? colors->profile_color_seed
++                : kPalette[(index + 1) % std::size(kPalette)];
++}
++
++ProfileAttributesStorage& Storage() {
++  return g_browser_process->profile_manager()->GetProfileAttributesStorage();
++}
++
++}  // namespace
++
++OpenEyesSpacesView::OpenEyesSpacesView(
++    tabs::VerticalTabStripStateController* state_controller,
++    BrowserWindowInterface* browser)
++    : state_controller_(state_controller), browser_(browser) {
++  SetOrientation(views::LayoutOrientation::kVertical);
++  SetDefault(views::kMarginsKey, gfx::Insets(2));
++  observation_.Observe(&Storage());
++  collapse_subscription_ =
++      state_controller_->RegisterOnCollapseChanged(base::BindRepeating(
++          [](OpenEyesSpacesView* view, tabs::VerticalTabStripCollapseState) {
++            view->Rebuild();
++          },
++          base::Unretained(this)));
++  Rebuild();
++}
++
++OpenEyesSpacesView::~OpenEyesSpacesView() = default;
++
++void OpenEyesSpacesView::OnProfileAdded(const base::FilePath& profile_path) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::OnProfileWasRemoved(
++    const base::FilePath& profile_path,
++    const std::u16string& profile_name) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::OnProfileNameChanged(
++    const base::FilePath& profile_path,
++    const std::u16string& old_profile_name) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::OnProfileAvatarChanged(
++    const base::FilePath& profile_path) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::OnProfileThemeColorsChanged(
++    const base::FilePath& profile_path) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::OnProfileIsOmittedChanged(
++    const base::FilePath& profile_path) {
++  Rebuild();
++}
++
++void OpenEyesSpacesView::Rebuild() {
++  bool collapsed = state_controller_->GetCollapseState() !=
++                   tabs::VerticalTabStripCollapseState::kExpanded;
++  SetCrossAxisAlignment(collapsed ? views::LayoutAlignment::kCenter
++                                  : views::LayoutAlignment::kStretch);
++  RemoveAllChildViews();
++  const base::FilePath current = browser_->GetProfile()->GetPath();
++  size_t index = 0;
++  for (ProfileAttributesEntry* entry :
++       Storage().GetAllProfilesAttributesSortedForDisplay()) {
++    if (entry->IsOmitted()) {
++      continue;
++    }
++    const base::FilePath path = entry->GetPath();
++    const std::u16string name = entry->GetName();
++    const SkColor color = ColorOf(*entry, index++);
++    auto button = std::make_unique<views::LabelButton>(
++        base::BindRepeating(
++            [](const base::FilePath& path) {
++              profiles::SwitchToProfile(path, /*always_create=*/false);
++            },
++            path),
++        collapsed ? name.substr(0, 1) : name);
++    button->SetTooltipText(name);
++    button->GetViewAccessibility().SetName(name);
++    button->SetHorizontalAlignment(collapsed ? gfx::ALIGN_CENTER
++                                             : gfx::ALIGN_LEFT);
++    button->SetMinSize(gfx::Size(kSize, kSize));
++    button->SetEnabledTextColors(color_utils::GetColorWithMaxContrast(color));
++    button->SetBackground(
++        views::CreateRoundedRectBackground(color, kSize / 2.0f, kRing));
++    const gfx::Insets padding = gfx::Insets::VH(2, collapsed ? 2 : 10);
++    button->SetBorder(
++        path == current
++            ? views::CreatePaddedBorder(
++                  views::CreateRoundedRectBorder(kRing, kSize / 2 + kRing,
++                                                 ui::kColorSysOnSurface),
++                  padding)
++            : views::CreateEmptyBorder(padding + gfx::Insets(kRing)));
++    AddChildView(std::move(button));
++  }
++  PreferredSizeChanged();
++}
++
++BEGIN_METADATA(OpenEyesSpacesView)
++END_METADATA
