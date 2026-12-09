@@ -21,7 +21,9 @@ what it is doing** as it happens.
   describing the step.
 - **Take control any time.** Press **Take control** in the agent's window to pause it,
   do what you need, and hand it back. In open-eyes Browser the buttons are in the
-  **Agent** side panel, which also lists the agent's steps. Agents can also ask for help with
+  **Agent** side panel, which also lists the agent's steps. While you are in control there, the
+  agent's overlay goes away and the agent cannot run any script in that tab; it can only
+  read it. Agents can also ask for help with
   `open-eyes handoff "Please log in"` and wait for you.
 - **Guardrails against prompt injection.** Allow and block lists keep the agent on the
   sites you choose; risky actions (paying, sending, deleting, submitting, typing a

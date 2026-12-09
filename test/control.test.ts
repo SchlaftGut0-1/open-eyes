@@ -20,11 +20,16 @@ function browser(owner: "agent" | "user") {
   return { control, sent, drawn };
 }
 
-test("in open-eyes Browser the browser says who is in control, not the overlay", async () => {
+test("in open-eyes Browser the browser says who is in control, and the agent draws nothing in the user's tab", async () => {
   const { control, sent, drawn } = browser("user");
   assert.equal(await control.step({ label: "typing into Email", x: 1, y: 2 }), "user");
-  assert.deepEqual(sent, [["OpenEyes.step", { targetId: "T1", label: "typing into Email" }]]);
-  assert.deepEqual(drawn, [[{ type: "action", label: "typing into Email", x: 1, y: 2 }, "user"]], "the overlay draws the browser's owner");
+  assert.equal(await control.handoff("Log in"), "user");
+  assert.equal(await control.poll("Log in"), "user");
+  assert.deepEqual(sent[0], ["OpenEyes.step", { targetId: "T1", label: "typing into Email" }]);
+  assert.deepEqual(drawn, []);
+  const agent = browser("agent");
+  await agent.control.step({ label: "typing into Email", x: 1, y: 2 });
+  assert.deepEqual(agent.drawn, [[{ type: "action", label: "typing into Email", x: 1, y: 2 }, "agent"]]);
 });
 
 test("the agent can give control away but never take it back", async () => {

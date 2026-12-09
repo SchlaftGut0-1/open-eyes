@@ -235,6 +235,15 @@ const CONFIRM_TIMEOUT_MS = 120_000;
 /** How long a page may take to answer before open-eyes says it is blocked. */
 const BLOCKED_MS = 5000;
 
+/** The browser keeps the user name and password of http://user:password@host/ in the URL; the page's location does not. */
+function withoutLogin(url: string): string {
+  const parsed = URL.parse(url);
+  if (!parsed?.username && !parsed?.password) return url;
+  parsed.username = "";
+  parsed.password = "";
+  return parsed.href;
+}
+
 const BLOCKED_BY_DIALOG =
   "the page is not responding: it is running a script that never ends, or showing a dialog " +
   "(alert, confirm or prompt) that open-eyes cannot answer. Ask the user to answer it in the " +
@@ -309,7 +318,9 @@ export class Page {
         (async () => {
           // The agent's window is usually not focused; make the page behave as if it were.
           await this.#send("Emulation.setFocusEmulationEnabled", { enabled: true });
-          await this.#evaluateInOverlayWorld("1");
+          await this.#evaluateInOverlayWorld("1").catch((error: Error) => {
+            if (error.message !== USER_IN_CONTROL) throw error;
+          });
         })(),
         blocked,
       ]);
@@ -439,7 +450,7 @@ export class Page {
         if (!body.length) body = [`nothing matches "${options.find}"`];
       }
     }
-    const title = await this.#evaluateInOverlayWorld("document.title");
+    const title = await this.#title();
     const shown = [...paginate(body, options.limit ?? SNAPSHOT_LIMIT, options.page), ...footer];
     return `url: ${await this.url()}\ntitle: ${JSON.stringify(title)}${header}\n\n${shown.join("\n")}`;
   }
@@ -921,15 +932,23 @@ export class Page {
     return this.#control.owner();
   }
 
+  /** URL of the committed document, not of a pending navigation. */
   async url(): Promise<string> {
     const { targetId } = this.#state;
     // A dialog stops the page's scripts; the browser still knows where the page is.
-    if (targetId && openDialog(targetId)) return this.#urlFromBrowser();
-    return String(await this.#evaluateInOverlayWorld("location.href"));
+    if (targetId && openDialog(targetId)) return this.#browserUrl();
+    const { frame } = (await this.#send<{ frameTree: { frame: { url: string; urlFragment?: string } } }>("Page.getFrameTree")).frameTree;
+    return withoutLogin(frame.url + (frame.urlFragment ?? ""));
   }
 
-  async #urlFromBrowser(): Promise<string> {
-    return (await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId: this.#state.targetId })).targetInfo.url;
+  /** While a navigation loads, this is already the next page's. */
+  async #browserUrl(): Promise<string> {
+    return withoutLogin((await this.#cdp.send<{ targetInfo: { url: string } }>("Target.getTargetInfo", { targetId: this.#state.targetId })).targetInfo.url);
+  }
+
+  async #title(): Promise<string> {
+    const { currentIndex, entries } = await this.#send<{ currentIndex: number; entries: { title: string }[] }>("Page.getNavigationHistory");
+    return entries[currentIndex]?.title ?? "";
   }
 
   #send<T = any>(method: string, params: object = {}): Promise<T> {
@@ -1065,9 +1084,12 @@ export class Page {
     positions: Position[];
     viewport: { top: number; height: number; pageHeight: number };
   }> {
-    const [left, top, width, height, pageHeight] = (await this.#evaluateInOverlayWorld(
-      "[scrollX, scrollY, innerWidth, innerHeight, document.documentElement.scrollHeight]",
-    )) as number[];
+    const { cssLayoutViewport, cssContentSize } = await this.#send<{
+      cssLayoutViewport: { pageX: number; pageY: number; clientWidth: number; clientHeight: number };
+      cssContentSize: { height: number };
+    }>("Page.getLayoutMetrics");
+    const { pageX: left, pageY: top, clientWidth: width, clientHeight: height } = cssLayoutViewport;
+    const pageHeight = cssContentSize.height;
     // Layout bounds are in page coordinates; fixed elements appear at the current scroll.
     const { documents } = await this.#send<{
       documents: {
@@ -1275,7 +1297,7 @@ export class Page {
 
   /** After an action that may navigate: if it landed somewhere not allowed, leave. */
   async #leaveIfBlocked(): Promise<void> {
-    const url = await this.url().catch(() => this.#urlFromBrowser());
+    const url = await this.url().catch(() => this.#browserUrl());
     const reason = blockedReason(this.#policy, url);
     if (!reason) return;
     await this.#send("Page.navigate", { url: "about:blank" });
