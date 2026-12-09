@@ -28,6 +28,10 @@ strips Google's services and keys out of Chromium. See #177.
   the one place that knows who drives each agent tab: the agent reports its steps and
   can give control to the user over its socket, and only the **Agent** side panel, pinned
   to the toolbar, gives it back. Agent tabs carry Chromium's actor mark in the tab rail.
+  `spaces.patch` lists the spaces at the bottom of the tab rail (#182). Each space is a
+  Chromium profile with its own logins, shown as a circle in its color with its initial,
+  or its name when the rail is open. The current one is ringed, and a click opens or
+  focuses another's window.
 - `resources/icon.svg`: the eye logo. The build turns it into every product icon Chromium
   needs (PNG and XPM, at each size), since patches cannot carry images.
 - `scripts/rename.py`: replaces "Chromium" with "open-eyes Browser" in the UI text, in
