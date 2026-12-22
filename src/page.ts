@@ -1275,12 +1275,13 @@ export class Page {
       const result = await run();
       if (!began) return result;
       const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-      while (!state && !takenOver && Date.now() < deadline) await sleep(100);
+      while (!state && !takenOver && !this.#cdp.closed && Date.now() < deadline) await sleep(100);
       if (!state && takenOver) {
         return `${result}\nthe user took control before the download of ${began.name} finished; it may still be saved, so check before downloading it again`;
       }
       if (state !== "completed") {
-        const why = state ?? (this.#browserDecides ? "timed out; the browser may be asking the user where to save it, so it may still be saved: check before downloading it again" : "timed out");
+        const lost = this.#cdp.closed && "the connection to the browser was lost; the file may still be saved, so check before downloading it again";
+        const why = state ?? (lost || (this.#browserDecides ? "timed out; the browser may be asking the user where to save it, so it may still be saved: check before downloading it again" : "timed out"));
         return `${result}\nthe download of ${began.name} did not finish (${why})`;
       }
       let saved = filePath ?? began.name;
@@ -1595,7 +1596,7 @@ export class Page {
   /** Waits for the document to finish loading, tolerating navigations in progress. */
   async #settle(timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    while (!this.#cdp.closed && Date.now() < deadline) {
       const ready = await this.#evaluateInOverlayWorld("document.readyState").catch(() => "loading");
       if (ready === "complete") return;
       await sleep(100);
