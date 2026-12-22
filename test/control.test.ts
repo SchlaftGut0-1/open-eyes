@@ -46,6 +46,25 @@ test("the agent can give control away but never take it back", async () => {
   assert.deepEqual(sent[0][1], { targetId: "T1", message: "Solve the captcha" });
 });
 
+test("when the overlay cannot be drawn, the user stays in control", async () => {
+  const control = overlayControl(
+    async () => null,
+    async () => "user",
+  );
+  assert.equal(await control.step({ label: "click OK" }), "user");
+  assert.equal(await control.handoff(undefined), "user");
+  assert.equal(await control.poll("Log in"), "user");
+});
+
+test("a handoff whose message could not be drawn does not count the person as asked", async () => {
+  const control = overlayControl(
+    async () => null,
+    async () => "user",
+  );
+  // "user" would make handoff wait for an answer to a message nobody saw.
+  assert.notEqual(await control.handoff("Log in").catch(() => "failed"), "user");
+});
+
 test("elsewhere the overlay keeps who is in control, as before", async () => {
   const drawn: OverlayCommand[] = [];
   const control = overlayControl(

@@ -12,11 +12,13 @@ export type Control = {
 export const TAKEN_BY_USER = "the user has taken control";
 
 export function overlayControl(draw: Draw, read: () => Promise<Owner>): Control {
+  // Drawing gives null when it fails; the user stays in control all the same.
+  const drawOrRead = async (cmd: OverlayCommand) => (await draw(cmd)) ?? read();
   return {
-    step: (action) => draw({ type: "action", ...action }),
-    handoff: (message) => draw(message === undefined ? { type: "show" } : { type: "handoff", message }),
+    step: (action) => drawOrRead({ type: "action", ...action }),
+    handoff: (message) => (message === undefined ? drawOrRead({ type: "show" }) : draw({ type: "handoff", message })),
     // A navigation wipes the page's memory of who is in control: claim it again for the user.
-    poll: (message) => draw({ type: "claim", message }),
+    poll: (message) => drawOrRead({ type: "claim", message }),
     owner: read,
   };
 }

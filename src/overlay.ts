@@ -6,7 +6,7 @@ export type Owner = "agent" | "user" | null;
 
 export type OverlayCommand =
   | ({ type: "action"; busy?: boolean } & OverlayAction)
-  | { type: "idle" } // The action ended: drop its question and re-enable the overlay buttons.
+  | { type: "idle"; id?: string } // The action ended: drop its question `id` and re-enable the overlay buttons.
   | { type: "show" }
   | { type: "hide" }
   | { type: "handoff"; message?: string } // Give control to the user.
@@ -20,13 +20,16 @@ const MESSAGE_KEY = "open-eyes:message";
 /** The isolated world the overlay runs in: page scripts cannot see or change its state. */
 export const OVERLAY_WORLD = "open-eyes";
 
+/** A symbol key, because the page's elements can take string keys on window, even in the isolated world. */
+export const OVERLAY_STATE = 'window[Symbol.for("open-eyes")]';
+
 // Runs in the page's open-eyes world (see OVERLAY_WORLD) and returns the current owner. The
 // world shares the DOM with the page but not its JavaScript, so the page cannot read or set
 // who is in control or answer a confirmation, and the panel's shadow root is closed, so the
-// page cannot reach its buttons either. Built with DOM/CSSOM calls only (no innerHTML or
+// page cannot reach or press its buttons either. Built with DOM/CSSOM calls only (no innerHTML or
 // <style>) so it survives strict CSP and Trusted Types. It is aria-hidden, so snapshots never
 // see it, and pointer-events:none except on its buttons, which are disabled while the agent
-// clicks so synthetic clicks pass straight through. Only trusted (real user) clicks change
+// clicks so synthetic clicks pass straight through. Only pressing its buttons changes
 // ownership. A navigation starts a new world, so "the user is in control" is also kept in
 // sessionStorage and in open-eyes' own state (`remembered`): either one keeps the user in
 // control, so a page clearing sessionStorage cannot hand control back to the agent.
@@ -41,7 +44,7 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     },
   };
   const saved = store.get(${JSON.stringify(OWNER_KEY)});
-  const state = (window.__openEyes ??= {
+  const state = (${OVERLAY_STATE} ??= {
     owner: saved === "user" || remembered === "user" ? "user" : (saved ?? remembered ?? null),
     message: store.get(${JSON.stringify(MESSAGE_KEY)}),
     label: "agent working",
@@ -72,7 +75,6 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     state.host = host;
     state.root = root;
     const part = (el, name, css) => { el.dataset.part = name; el.style.cssText = css; root.appendChild(el); return el; };
-    // What the overlay's buttons do. Only real user input runs them (see the shield below).
     const actions = {
       take: () => setOwner("user", null),
       back: () => setOwner("agent", null),
@@ -87,21 +89,20 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     // Input on the overlay must never reach the page: sites close menus and search boxes on
     // a click "outside" them, and a pressed button takes keyboard focus, either of which
     // would undo what the agent was doing (an approved Enter would go nowhere). The shield
-    // runs before the page's own document listeners, handles our buttons and stops the event.
+    // runs before the page's own document listeners and stops the event. The browser still
+    // presses the button (see popovertarget below).
+    let held = null;
     const shield = (event) => {
-      if (!event.composedPath().includes(host)) return;
+      const ours = event.composedPath().includes(host);
+      // A key pressed on a button stays ours until released, though the answer already gave the focus back.
+      if (event.type === "keydown" && !event.repeat) held = ours ? event.key : null;
+      // Chromium lets a dialog refuse only the first Escape, unless the key itself is cancelled.
+      const escape = event.key === "Escape" && ask.matches(":modal");
+      if (!ours && !escape && !(held && event.key === held)) return;
       event.stopImmediatePropagation();
-      if (event.type === "mousedown" || event.type === "pointerdown") event.preventDefault(); // Keep focus.
-      if (event.type !== "click" || !event.isTrusted) return; // Page scripts cannot press our buttons.
-      // The shadow root is closed, so the event path stops at the host; find the button by
-      // where the click landed instead.
-      let button = state.root.elementFromPoint(event.clientX, event.clientY);
-      while (button && !(button.dataset && button.dataset.part in actions)) button = button.parentElement;
-      if (!button) return;
-      actions[button.dataset.part]();
-      render();
+      if (event.type === "mousedown" || event.type === "pointerdown" || escape || !ours) event.preventDefault(); // Keep focus.
     };
-    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchend"]) {
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "touchstart", "touchend", "keydown", "keypress", "keyup"]) {
       window.addEventListener(type, shield, true);
     }
     const font = "font:500 13px/1.4 system-ui,sans-serif;";
@@ -130,6 +131,7 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     const take = part(document.createElement("button"), "take",
       "position:fixed;right:16px;bottom:16px;padding:8px 14px;border:0;cursor:pointer;" +
       "pointer-events:auto;background:" + AGENT + ";" + pill);
+    take.tabIndex = -1; // An agent pressing Tab and Enter must not end up taking control.
     take.textContent = "✋ Take control";
 
     const panel = part(document.createElement("div"), "panel",
@@ -146,10 +148,11 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     back.style.cssText = "padding:8px 14px;border:0;cursor:pointer;background:" + USER + ";" + pill;
     panel.appendChild(back);
 
-    const ask = part(document.createElement("div"), "ask",
-      "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);max-width:min(480px,90vw);" +
+    const ask = part(document.createElement("dialog"), "ask",
+      "position:fixed;inset:auto auto 16px 50%;margin:0;transform:translateX(-50%);max-width:min(480px,90vw);" +
       "padding:14px 16px;border-radius:12px;background:#fff;color:#111;pointer-events:auto;" +
       "box-shadow:0 8px 32px rgb(0 0 0 / .3);border:2px solid " + AGENT + ";" + font);
+    ask.tabIndex = -1;
     const question = document.createElement("div");
     question.dataset.part = "question";
     question.style.cssText = "margin-bottom:10px;white-space:pre-wrap;";
@@ -161,13 +164,29 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       button.style.cssText = "margin-right:8px;padding:8px 14px;border:0;cursor:pointer;background:" + color + ";" + pill;
       ask.appendChild(button);
     };
+    choice("deny", "Deny", "#dc2626"); // First, so a Tab meant for the page does not lead to Allow.
     choice("allow", "Allow", USER);
-    choice("deny", "Deny", "#dc2626");
 
     part(document.createElement("div"), "usage",
       "position:fixed;left:16px;bottom:16px;padding:6px 12px;border-radius:8px;" +
       "background:rgb(17 17 17 / .85);color:#fff;font:500 12px/1.4 ui-monospace,monospace;" +
       "box-shadow:0 4px 16px rgb(0 0 0 / .25);");
+
+    // Each button asks for a popover that never opens. The browser itself picks the button that was
+    // pressed, before any listener of the page can move it, and tells only our closed root.
+    for (const name in actions) {
+      const target = root.appendChild(document.createElement("div"));
+      target.id = name;
+      target.popover = "manual";
+      target.addEventListener("beforetoggle", (event) => {
+        event.preventDefault();
+        // The page may have put Allow where the user was about to press something else.
+        if (name === "allow" && (JSON.stringify(ask.getBoundingClientRect()) !== state.place || performance.now() - state.moved < 500)) return;
+        actions[name]();
+        render();
+      });
+      root.querySelector('[data-part="' + name + '"]').setAttribute("popovertarget", name);
+    }
 
   }
   if (!host.isConnected) (document.body ?? document.documentElement).appendChild(host);
@@ -184,11 +203,40 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     const asking = !user && state.confirm;
     get("take").style.display = user || asking || !buttons ? "none" : "";
     get("panel").style.display = user && buttons ? "" : "none";
-    get("ask").style.display = asking ? "" : "none";
+    const ask = get("ask");
+    ask.style.display = asking ? "block" : "none";
     // Panels come first: the counter must never cover Allow, Deny or Hand back.
     get("usage").style.display = state.usage && !asking && !user ? "" : "none";
     get("usage").textContent = state.usage ? "\u{1FA99} " + state.usage : "";
-    if (asking) get("question").textContent = "\u26A0\uFE0F The agent wants to " + state.confirm.message + ". Allow it?";
+    if (asking) {
+      get("question").textContent = "\u26A0\uFE0F The agent wants to " + state.confirm.message + ". Allow it?";
+      const { x, y, width, height } = ask.getBoundingClientRect();
+      const onTop = () => [8, width / 2, width - 8].every((dx) => [8, height / 2, height - 8].every((dy) =>
+        (document.elementFromPoint(x + dx, y + dy) ?? host) === host)); // null: outside the window.
+      // Chromium closes a page's popover on a click outside it, unless ours was opened from inside it.
+      if (!onTop() || (document.querySelector(":popover-open") && !host.matches(":popover-open"))) {
+        host.popover = "auto";
+        host.hidePopover();
+        host.showPopover({ source: [...document.querySelectorAll(":popover-open")].findLast((el) => el.popover !== "manual") });
+      }
+      // Only a modal of our own gets above a page's modal, which makes the rest of the document inert.
+      if (!onTop()) {
+        ask.close();
+        const focused = document.activeElement;
+        if (focused !== host && focused !== document.body) state.focused = focused;
+        ask.showModal();
+        ask.focus(); // Not on a button: a key already being typed must not answer.
+      }
+      const place = JSON.stringify(ask.getBoundingClientRect());
+      if (place !== state.place) state.moved = state.place && performance.now();
+      state.place = place;
+    } else {
+      host.popover = null;
+      ask.close();
+      // Chromium gives it back only from a modal, and not when the page took the dialog out of the document.
+      if ([document.body, host].includes(document.activeElement)) state.focused?.focus({ preventScroll: true });
+      state.focused = null;
+    }
     get("message").textContent = state.message || "Do what you need, then hand control back to the agent.";
     if (user) {
       get("cursor").style.opacity = "0";
@@ -206,17 +254,35 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       if (state.owner == null) setOwner("user", cmd.message);
       break;
     case "confirm":
-      if (!(cmd.id in state.decisions)) state.confirm = { id: cmd.id, message: cmd.message };
+      if (cmd.id in state.decisions || (state.confirm && state.confirm.id !== cmd.id)) break;
+      // New buttons for each question: a page's modal gives the focus back to the one that had it before.
+      if (!state.confirm) {
+        for (const button of get("ask").querySelectorAll("button")) button.replaceWith(button.cloneNode(true));
+        state.place = state.moved = undefined;
+        let focused = document.activeElement;
+        while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+        state.focused = focused === host || focused === document.body ? null : focused;
+      }
+      state.confirm = { id: cmd.id, message: cmd.message };
+      // A killed command cannot send "idle", so its question expires.
+      clearTimeout(state.expiry);
+      state.expiry = setTimeout(() => {
+        if (state.confirm?.id !== cmd.id) return;
+        state.confirm = null;
+        get("take").style.pointerEvents = "auto";
+        render();
+      }, 3000);
       break;
     case "usage":
       state.usage = cmd.text;
       break;
     case "idle":
+      if (state.confirm && state.confirm.id !== cmd.id) break;
       state.confirm = null;
       get("take").style.pointerEvents = "auto";
       break;
     case "action": {
-      if (state.owner === "user") break;
+      if (state.owner === "user" || state.confirm) break;
       state.label = cmd.label;
       get("take").style.pointerEvents = cmd.busy ? "none" : "auto";
       if (cmd.x !== undefined) {
@@ -240,12 +306,19 @@ export function overlayExpression(cmd: OverlayCommand, remembered?: Owner, space
   return `(${OVERLAY})(${JSON.stringify(cmd)}, ${JSON.stringify(remembered ?? null)}, ${JSON.stringify(space)}, ${buttons})`;
 }
 
-/** The user's answer to confirmation `id`: "allow", "deny", or null while undecided. */
+/** The user's answer to confirmation `id`: "allow", "deny", "busy" while another question waits, or null while undecided. */
 export function decisionExpression(id: string): string {
-  return `window.__openEyes?.decisions?.[${JSON.stringify(id)}] ?? null`;
+  const key = JSON.stringify(id);
+  return `${OVERLAY_STATE}?.decisions[${key}] ?? (${OVERLAY_STATE}?.confirm && ${OVERLAY_STATE}.confirm.id !== ${key} ? "busy" : null)`;
 }
 
-/** Reads the owner without drawing anything. */
-export const OWNER_EXPRESSION = `window.__openEyes?.owner ?? (() => {
-  try { return sessionStorage.getItem(${JSON.stringify(OWNER_KEY)}); } catch { return null; }
+/** Whether a question waits for the user's answer. */
+export const ASKING_EXPRESSION = `!!${OVERLAY_STATE}?.confirm`;
+
+/** Whether that question has the keyboard focus or makes the page inert, so a snapshot would show it instead of the page. */
+export const ASKING_OVER_PAGE_EXPRESSION = `${ASKING_EXPRESSION} && (document.activeElement === ${OVERLAY_STATE}.host || !!${OVERLAY_STATE}.root.querySelector('[data-part="ask"]').open)`;
+
+/** Reads the owner without drawing anything. The page can write sessionStorage, so it never says "agent" from there. */
+export const OWNER_EXPRESSION = `${OVERLAY_STATE}?.owner ?? (() => {
+  try { return sessionStorage.getItem(${JSON.stringify(OWNER_KEY)}) === "user" ? "user" : null; } catch { return null; }
 })()`;

@@ -6,6 +6,30 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Only one question waits for your answer at a time. Before, a second command could replace
+  the text while you read it, so your Allow could go to another action. Now the second
+  command stops and says that a question is waiting.
+- While a question waits, other commands cannot click, type, open another page or change a
+  dropdown.
+- After you allow a click, open-eyes checks again that it will land on the element you approved,
+  and stops if it would not.
+- The upload question names the site of the iframe that gets the file, not the page around it.
+- Who is in control and what you answered are kept more strictly apart from the page.
+
+### Changed
+
+- Deny now comes before Allow, so that a Tab meant for the page does not lead to Allow.
+
+### Fixed
+
+- The "Allow it?" question shows on top of the page's modals and popovers. Before, it was
+  hidden behind them and could not be answered (#285).
+- The question can be answered with the keyboard: Tab to a button, then Enter or Space.
+- The question of a command that was stopped goes away after about 3 seconds.
+- `handoff` says so when its message could not be shown, instead of waiting for you.
+
 ## [0.8.0] - 2026-12-06
 
 ### Added
