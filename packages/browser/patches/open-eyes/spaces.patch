@@ -172,7 +172,7 @@
 +#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACES_VIEW_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/open_eyes_spaces_view.cc
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,198 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -190,6 +190,7 @@
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 +#include "chrome/browser/ui/views/frame/open_eyes_space_dialog.h"
++#include "components/prefs/scoped_user_pref_update.h"
 +#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/base/models/image_model.h"
 +#include "ui/color/color_id.h"
@@ -245,6 +246,9 @@
 +void OpenEyesSpacesView::OnProfileWasRemoved(
 +    const base::FilePath& profile_path,
 +    const std::u16string& profile_name) {
++  ScopedDictPrefUpdate(g_browser_process->local_state(),
++                       kOpenEyesSpaceIconsPref)
++      ->Remove(profile_path.BaseName().AsUTF8Unsafe());
 +  Rebuild();
 +}
 +
@@ -278,7 +282,6 @@
 +  spaces_.clear();
 +  RemoveAllChildViews();
 +  const base::FilePath current = browser_->GetProfile()->GetPath();
-+  size_t index = 0;
 +  for (ProfileAttributesEntry* entry :
 +       Storage().GetAllProfilesAttributesSortedForDisplay()) {
 +    if (entry->IsOmitted()) {
@@ -286,7 +289,7 @@
 +    }
 +    const base::FilePath path = entry->GetPath();
 +    const std::u16string name = entry->GetName();
-+    const SkColor color = OpenEyesSpaceColor(*entry, index++);
++    const SkColor color = OpenEyesSpaceColor(*entry);
 +    const bool is_current = path == current;
 +    const ui::ColorVariant ink =
 +        is_current ? ui::ColorVariant(color)
@@ -355,7 +358,7 @@
 +}
 +
 +bool OpenEyesSpacesView::IsCommandIdEnabled(int command_id) const {
-+  return command_id != kDelete || Storage().GetNumberOfProfiles() > 1;
++  return command_id != kDelete || CanDeleteOpenEyesSpace(menu_space_);
 +}
 +
 +void OpenEyesSpacesView::ExecuteCommand(int command_id, int event_flags) {
@@ -370,14 +373,12 @@
 +END_METADATA
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/open_eyes_space_dialog.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,31 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
 +#ifndef CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACE_DIALOG_H_
 +#define CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACE_DIALOG_H_
-+
-+#include <cstddef>
 +
 +#include "third_party/skia/include/core/SkColor.h"
 +
@@ -395,7 +396,8 @@
 +inline constexpr char kOpenEyesSpaceIconsPref[] = "open_eyes.space_icons";
 +
 +const gfx::VectorIcon* OpenEyesSpaceIcon(const base::FilePath& space);
-+SkColor OpenEyesSpaceColor(const ProfileAttributesEntry& space, size_t index);
++SkColor OpenEyesSpaceColor(const ProfileAttributesEntry& space);
++bool CanDeleteOpenEyesSpace(const base::FilePath& space);
 +
 +void ShowOpenEyesSpaceDialog(BrowserWindowInterface* browser,
 +                             const base::FilePath& space);
@@ -405,7 +407,7 @@
 +#endif  // CHROME_BROWSER_UI_VIEWS_FRAME_OPEN_EYES_SPACE_DIALOG_H_
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/open_eyes_space_dialog.cc
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,356 @@
 +// Copyright 2026 The open-eyes Authors
 +// Use of this source code is governed by the MIT license.
 +
@@ -430,6 +432,7 @@
 +#include "chrome/app/vector_icons/vector_icons.h"
 +#include "chrome/browser/browser_process.h"
 +#include "chrome/browser/profiles/delete_profile_helper.h"
++#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/profiles/profile_attributes_entry.h"
 +#include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -525,7 +528,7 @@
 +    ProfileAttributesStorage& storage = Profiles().GetProfileAttributesStorage();
 +    ProfileAttributesEntry* entry =
 +        space.empty() ? nullptr : storage.GetProfileAttributesWithPath(space);
-+    color_ = entry ? OpenEyesSpaceColor(*entry, 0)
++    color_ = entry ? OpenEyesSpaceColor(*entry)
 +                   : kPalette[storage.GetNumberOfProfiles() %
 +                              std::size(kPalette)];
 +    if (const gfx::VectorIcon* icon = entry ? OpenEyesSpaceIcon(space)
@@ -682,10 +685,33 @@
 +  return nullptr;
 +}
 +
-+SkColor OpenEyesSpaceColor(const ProfileAttributesEntry& space, size_t index) {
-+  std::optional<ProfileThemeColors> colors = space.GetProfileThemeColorsIfSet();
-+  return colors ? colors->profile_color_seed
-+                : kPalette[index % std::size(kPalette)];
++SkColor OpenEyesSpaceColor(const ProfileAttributesEntry& space) {
++  if (std::optional<ProfileThemeColors> colors =
++          space.GetProfileThemeColorsIfSet()) {
++    return colors->profile_color_seed;
++  }
++  size_t index = 0;
++  for (ProfileAttributesEntry* entry :
++       Profiles()
++           .GetProfileAttributesStorage()
++           .GetAllProfilesAttributesSortedForDisplay()) {
++    if (entry->GetPath() == space.GetPath()) {
++      break;
++    }
++    index += !entry->IsOmitted();
++  }
++  return kPalette[index % std::size(kPalette)];
++}
++
++bool CanDeleteOpenEyesSpace(const base::FilePath& space) {
++  for (ProfileAttributesEntry* entry :
++       Profiles().GetProfileAttributesStorage().GetAllProfilesAttributes()) {
++    if (entry->GetPath() != space && !entry->IsOmitted() &&
++        !IsProfileDirectoryMarkedForDeletion(entry->GetPath())) {
++      return true;
++    }
++  }
++  return false;
 +}
 +
 +void ShowOpenEyesSpaceDialog(BrowserWindowInterface* browser,
@@ -710,7 +736,7 @@
 +                         const base::FilePath& space) {
 +  ProfileAttributesStorage& storage = Profiles().GetProfileAttributesStorage();
 +  ProfileAttributesEntry* entry = storage.GetProfileAttributesWithPath(space);
-+  if (!entry || storage.GetNumberOfProfiles() < 2) {
++  if (!entry || !CanDeleteOpenEyesSpace(space)) {
 +    return;
 +  }
 +  chrome::ShowQuestionMessageBoxAsync(
@@ -719,12 +745,21 @@
 +      u"Its tabs, logins, cookies and history are erased from this computer.",
 +      base::BindOnce(
 +          [](const base::FilePath& space, chrome::MessageBoxResult result) {
-+            if (result != chrome::MESSAGE_BOX_RESULT_YES) {
++            if (result != chrome::MESSAGE_BOX_RESULT_YES ||
++                !CanDeleteOpenEyesSpace(space)) {
 +              return;
 +            }
-+            StoreIcon(space, std::nullopt);
 +            Profiles().GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
-+                space, base::DoNothing(),
++                space,
++                base::BindOnce(
++                    [](const base::FilePath& space, Profile* next) {
++                      StoreIcon(space, std::nullopt);
++                      if (next) {
++                        profiles::SwitchToProfile(next->GetPath(),
++                                                  /*always_create=*/false);
++                      }
++                    },
++                    space),
 +                ProfileMetrics::DELETE_PROFILE_SETTINGS);
 +          },
 +          space));
