@@ -27,7 +27,7 @@ what it is doing** as it happens.
   `open-eyes handoff "Please log in"` and wait for you.
 - **Guardrails against prompt injection.** Allow and block lists keep the agent on the
   sites you choose; risky actions (paying, sending, deleting, submitting, typing a
-  password) wait for your **Deny / Allow** on screen; every action is logged.
+  password) wait for your **OK** on screen; every action is logged.
 - **Cheap eyes.** `snapshot` shows what is on screen as compact text with stable `@N`
   refs, plus an outline of the rest, so the model reads structure instead of burning
   tokens on screenshots. Every action reports only what it changed, and `--find`,
@@ -192,9 +192,11 @@ open-eyes log                                       # what the agent did
 
 - The agent cannot open, read or act on a site outside the policy, and open-eyes leaves
   the page if a click or redirect lands there.
-- Before a risky action, the window points at the target and asks **Deny / Allow**.
-  Only your own clicks and keys count; page scripts cannot answer. `confirm always` asks for
-  every action; `confirm never` turns questions off (for unattended runs).
+- Before a risky action, the window points at the target and the browser asks you in a dialog
+  of its own, over the tab: **OK** allows it, **Cancel** denies it. Page scripts cannot
+  answer it, draw over it or change it. OK is the default button, so Enter allows too; an OK in the
+  first second is asked again. `confirm always` asks for every action; `confirm never` turns
+  questions off (for unattended runs).
 - The audit log records every action, its outcome and what you allowed on screen, never
   the text typed into fields, and keeps only the origin and path of URLs: query strings
   and fragments often hold what you typed or secrets such as tokens and codes.
