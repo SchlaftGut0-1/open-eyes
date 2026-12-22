@@ -22,6 +22,14 @@ LUCIDE = "0.460.0"
 CACHE = Path.home() / ".cache" / "open-eyes-browser" / f"lucide-{LUCIDE}"
 
 ICONS = {
+    "chrome/app/vector_icons/open_eyes_space_house.icon": ["house"],
+    "chrome/app/vector_icons/open_eyes_space_briefcase.icon": ["briefcase"],
+    "chrome/app/vector_icons/open_eyes_space_user.icon": ["user-round"],
+    "chrome/app/vector_icons/open_eyes_space_graduation_cap.icon": ["graduation-cap"],
+    "chrome/app/vector_icons/open_eyes_space_code.icon": ["code-xml"],
+    "chrome/app/vector_icons/open_eyes_space_heart.icon": ["heart"],
+    "chrome/app/vector_icons/open_eyes_space_shopping_bag.icon": ["shopping-bag"],
+    "chrome/app/vector_icons/open_eyes_space_plane.icon": ["plane"],
     "chrome/app/vector_icons/new_tab_refresh_old.icon": ["square-plus"],
     "chrome/app/vector_icons/new_window_old.icon": ["app-window"],
     "chrome/app/vector_icons/incognito_refresh_menu_old.icon": ["venetian-mask"],
