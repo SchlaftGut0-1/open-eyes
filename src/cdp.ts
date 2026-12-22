@@ -18,6 +18,8 @@ type TransportEvents = { message: (message: string) => void; close: () => void }
 export class CDP {
   #transport: Transport;
   #nextId = 1;
+  /** Set once either side starts closing: nothing sent from then on gets an answer. */
+  closed = false;
   #pending = new Map<number, Pending>();
   #listeners = new Map<string, Set<(params: any, sessionId?: string) => void>>();
 
@@ -25,6 +27,7 @@ export class CDP {
     this.#transport = open({
       message: (message) => this.#onMessage(message),
       close: () => {
+        this.closed = true;
         for (const p of this.#pending.values()) p.reject(new Error(`connection closed during ${p.method}`));
         this.#pending.clear();
       },
@@ -85,6 +88,7 @@ export class CDP {
   static replyTimeoutMs = 60_000;
 
   send<T = any>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+    if (this.closed) return Promise.reject(new Error(`connection closed during ${method}`));
     const id = this.#nextId++;
     this.#transport.send(JSON.stringify({ id, method, params, sessionId }));
     return new Promise((resolve, reject) => {
@@ -109,6 +113,7 @@ export class CDP {
   }
 
   close(): void {
+    this.closed = true;
     this.#transport.close();
   }
 

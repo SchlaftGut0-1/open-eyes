@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -55,7 +55,7 @@ export function spaces(): string[] {
 export function socketPathFor(key: string): string {
   const id = createHash("sha256").update(key).digest("hex").slice(0, 12);
   if (process.platform === "win32") return `\\\\.\\pipe\\open-eyes-${id}`;
-  return join(process.env.XDG_RUNTIME_DIR ?? stateDir, `open-eyes-${id}.sock`);
+  return join(process.env.XDG_RUNTIME_DIR || stateDir, `open-eyes-${id}.sock`);
 }
 
 /** Where the daemon listens. */
@@ -142,6 +142,9 @@ function readState(file: string): ReturnType<typeof parseState> {
 
 /** Where a space keeps its agent window; only that space writes it. */
 const windowFile = (name: string) => join(spaceDir(name), "window.json");
+
+/** When a command last saved this space's agent window. */
+export const windowSavedAt = () => statSync(windowFile(space()), { throwIfNoEntry: false })?.mtimeMs;
 
 type Shared = { port?: number; daemonPid?: number; showTokens?: boolean };
 const SHARED = ["port", "daemonPid", "showTokens"] as const;

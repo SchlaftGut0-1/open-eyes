@@ -20,11 +20,16 @@ function browser(owner: "agent" | "user") {
   return { control, sent, drawn };
 }
 
-test("in open-eyes Browser the browser says who is in control, not the overlay", async () => {
+test("in open-eyes Browser the browser says who is in control, and the agent draws nothing in the user's tab", async () => {
   const { control, sent, drawn } = browser("user");
   assert.equal(await control.step({ label: "typing into Email", x: 1, y: 2 }), "user");
-  assert.deepEqual(sent, [["OpenEyes.step", { targetId: "T1", label: "typing into Email" }]]);
-  assert.deepEqual(drawn, [[{ type: "action", label: "typing into Email", x: 1, y: 2 }, "user"]], "the overlay draws the browser's owner");
+  assert.equal(await control.handoff("Log in"), "user");
+  assert.equal(await control.poll("Log in"), "user");
+  assert.deepEqual(sent[0], ["OpenEyes.step", { targetId: "T1", label: "typing into Email" }]);
+  assert.deepEqual(drawn, []);
+  const agent = browser("agent");
+  await agent.control.step({ label: "typing into Email", x: 1, y: 2 });
+  assert.deepEqual(agent.drawn, [[{ type: "action", label: "typing into Email", x: 1, y: 2 }, "agent"]]);
 });
 
 test("the agent can give control away but never take it back", async () => {
@@ -39,6 +44,25 @@ test("the agent can give control away but never take it back", async () => {
   );
   assert.deepEqual(drawn, [[{ type: "show" }, "agent"]], "the overlay shows the agent back in control");
   assert.deepEqual(sent[0][1], { targetId: "T1", message: "Solve the captcha" });
+});
+
+test("when the overlay cannot be drawn, the user stays in control", async () => {
+  const control = overlayControl(
+    async () => null,
+    async () => "user",
+  );
+  assert.equal(await control.step({ label: "click OK" }), "user");
+  assert.equal(await control.handoff(undefined), "user");
+  assert.equal(await control.poll("Log in"), "user");
+});
+
+test("a handoff whose message could not be drawn does not count the person as asked", async () => {
+  const control = overlayControl(
+    async () => null,
+    async () => "user",
+  );
+  // "user" would make handoff wait for an answer to a message nobody saw.
+  assert.notEqual(await control.handoff("Log in").catch(() => "failed"), "user");
 });
 
 test("elsewhere the overlay keeps who is in control, as before", async () => {

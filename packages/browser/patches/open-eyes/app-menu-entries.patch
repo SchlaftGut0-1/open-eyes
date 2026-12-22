@@ -129,3 +129,15 @@
    AddItemWithStringIdAndVectorIcon(
        this, IDC_OPTIONS, IDS_SETTINGS,
        features::IsRoundedIconsEnabled() ? kSettingsIcon : kSettingsMenuOldIcon);
+--- a/chrome/browser/ui/views/toolbar/app_menu.cc
++++ b/chrome/browser/ui/views/toolbar/app_menu.cc
+@@ -1681,6 +1681,9 @@
+   if (bookmark_menu_delegate_.get()) {
+     return;  // Already created the menu.
+   }
++  if (!bookmark_menu_) {
++    return;
++  }
+ 
+   BookmarkMergedSurfaceService* service =
+       BookmarkMergedSurfaceServiceFactory::GetForProfile(

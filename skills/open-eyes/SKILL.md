@@ -57,6 +57,8 @@ the result.
   around it; tell the user.
 - Risky actions (buy, pay, send, delete, publish, submit, upload, type a password) wait for the
   user's Allow. After "the user denied", don't retry; ask what to do.
+- "a question is waiting for the user": another command asked first. Ask the user to answer it, then
+  snapshot and do only what is left: running a whole script again repeats what it already did.
 - Never run `open-eyes policy ...` unless the user asks.
 - Stay in your window, ask before anything irreversible, `open-eyes close` when done.
   If the user gives you a space (`--space <name>` or `OPEN_EYES_SPACE`), add it to every command.

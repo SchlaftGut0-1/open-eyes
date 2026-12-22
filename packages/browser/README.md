@@ -28,6 +28,12 @@ strips Google's services and keys out of Chromium. See #177.
   the one place that knows who drives each agent tab: the agent reports its steps and
   can give control to the user over its socket, and only the **Agent** side panel, pinned
   to the toolbar, gives it back. Agent tabs carry Chromium's actor mark in the tab rail.
+  `spaces.patch` lists the spaces at the bottom of the tab rail (#182). Each space is a
+  Chromium profile with its own logins, shown with its icon or its initial. The current
+  one is underlined in its color, and a click opens or focuses another's window. The "+"
+  creates a space with a name, an icon and a color, and a space's context menu edits or
+  deletes it. Deleting erases its profile folder, and the last space cannot be deleted
+  (#278).
 - `resources/icon.svg`: the eye logo. The build turns it into every product icon Chromium
   needs (PNG and XPM, at each size), since patches cannot carry images.
 - `scripts/rename.py`: replaces "Chromium" with "open-eyes Browser" in the UI text, in
@@ -49,9 +55,15 @@ packages/browser/scripts/build.sh
 ```
 
 The source and the build go to `~/.cache/open-eyes-browser` (set
-`OPEN_EYES_CHROMIUM_BUILD` to use another folder). Each step leaves a stamp there, so a
-stopped build picks up where it left off. The browser ends up in
-`out/Default/chrome`.
+`OPEN_EYES_CHROMIUM_BUILD` to use another folder). The browser ends up in
+`out/Default/chrome`. A stopped build picks up where it left off, except that a source
+preparation (pruning, patches, domain substitution, renaming) stopped halfway starts again
+from clean sources.
+
+When the Chromium version, a patch or the renaming script changes after the source was
+prepared, `build.sh` lists what changed and stops. `build.sh --clean` starts again from
+clean sources, which means a full build; downloads are kept. `build.sh --accept` keeps the
+source as it is, for when you made the same changes in `src/` yourself.
 
 ## Moving to a new Chromium release
 
@@ -74,8 +86,9 @@ maximize, printer, languages, text-search, file-down, wrench, info, log-out,
 user-round-plus, user-round-cog, square-user-round, pencil, credit-card, map-pin,
 id-card, luggage, folder-plus, panel-top, book-marked, panel-right, book-open,
 glasses, copy-plus, scissors, copy, clipboard-paste, cast, monitor-down,
-square-arrow-out-up-right, link, monitor-smartphone and qr-code. Lucide is ISC;
-see `LICENSE.lucide`.
+square-arrow-out-up-right, link, monitor-smartphone and qr-code, and the space icons in
+`patches/open-eyes/spaces.patch`: house, briefcase, user-round, graduation-cap,
+code-xml, heart, shopping-bag and plane. Lucide is ISC; see `LICENSE.lucide`.
 
 The browser UI font is [Geist](https://github.com/vercel/geist-font) v1.7.2.
 `scripts/build.sh` downloads it, checks its SHA-256 and puts four weights in

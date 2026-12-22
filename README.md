@@ -21,11 +21,13 @@ what it is doing** as it happens.
   describing the step.
 - **Take control any time.** Press **Take control** in the agent's window to pause it,
   do what you need, and hand it back. In open-eyes Browser the buttons are in the
-  **Agent** side panel, which also lists the agent's steps. Agents can also ask for help with
+  **Agent** side panel, which also lists the agent's steps. While you are in control there, the
+  agent's overlay goes away and the agent cannot run any script in that tab; it can only
+  read it. Agents can also ask for help with
   `open-eyes handoff "Please log in"` and wait for you.
 - **Guardrails against prompt injection.** Allow and block lists keep the agent on the
   sites you choose; risky actions (paying, sending, deleting, submitting, typing a
-  password) wait for your **Allow / Deny** on screen; every action is logged.
+  password) wait for your **Deny / Allow** on screen; every action is logged.
 - **Cheap eyes.** `snapshot` shows what is on screen as compact text with stable `@N`
   refs, plus an outline of the rest, so the model reads structure instead of burning
   tokens on screenshots. Every action reports only what it changed, and `--find`,
@@ -190,8 +192,8 @@ open-eyes log                                       # what the agent did
 
 - The agent cannot open, read or act on a site outside the policy, and open-eyes leaves
   the page if a click or redirect lands there.
-- Before a risky action, the window points at the target and asks **Allow / Deny**.
-  Only real clicks from you count; page scripts cannot answer. `confirm always` asks for
+- Before a risky action, the window points at the target and asks **Deny / Allow**.
+  Only your own clicks and keys count; page scripts cannot answer. `confirm always` asks for
   every action; `confirm never` turns questions off (for unattended runs).
 - The audit log records every action, its outcome and what you allowed on screen, never
   the text typed into fields, and keeps only the origin and path of URLs: query strings
@@ -216,7 +218,7 @@ agent that is itself compromised: it has a shell and could edit the policy file.
 | `press <key>` | Press a key |
 | `select <@N> <option>` | Choose an option by its text in a dropdown (native or custom) |
 | `hover <@N>` | Move the mouse over an element and report the menu or tooltip that appeared |
-| `upload <@N> <file...>` | Attach local files to a file input, after you allow it; downloads are saved to `~/Downloads/open-eyes` |
+| `upload <@N> <file...>` | Attach local files to a file input, after you allow it; downloads are saved to `~/Downloads/open-eyes`, or in open-eyes Browser where your downloads go (it asks you where to save each one unless you turn that off in its settings) |
 | `scroll [@N] [down\|up] [pixels]` | Scroll the page, or the list holding `@N`, and show what is on screen |
 | `screenshot [path] [--scope @N]` | Save a PNG of the page, or of one element, and print its path |
 | `eval <js>` | Evaluate JavaScript in the page |

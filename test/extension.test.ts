@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -124,4 +124,52 @@ test("install registers the host only with the browsers this user has, and unins
   registerHost([profileDir]);
   assert.deepEqual(uninstallHost(), [join(root, "config", "chromium"), profileDir], "also the open-eyes profile, where launch registers it");
   assert.ok(!existsSync(manifest.path));
+});
+
+async function launchFake(data: string) {
+  const fake = join(root, "fake-browser.mjs");
+  writeFileSync(
+    fake,
+    `#!${process.execPath}
+import { createServer } from "node:http";
+import { writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const port = Number(args.find((arg) => arg.startsWith("--remote-debugging-port=")).split("=")[1]);
+writeFileSync(process.env.FAKE_ARGS, JSON.stringify({ pid: process.pid, args }));
+const reply = JSON.stringify({ Browser: "Fake/1", webSocketDebuggerUrl: \`ws://127.0.0.1:\${port}/devtools/browser/x\` });
+createServer((request, response) => response.end(reply)).listen(port, "127.0.0.1");
+setTimeout(() => process.exit(0), 30000);
+`,
+  );
+  chmodSync(fake, 0o755);
+  const free = createServer().listen(0, "127.0.0.1");
+  await once(free, "listening");
+  const { port } = free.address() as AddressInfo;
+  free.close();
+  const argsFile = join(root, "fake-args.json");
+  rmSync(argsFile, { force: true });
+  const env = { ...process.env, XDG_DATA_HOME: data, OPEN_EYES_BROWSER: fake, OPEN_EYES_PORT: String(port), FAKE_ARGS: argsFile };
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const { stderr } = await new Promise<{ stderr: string }>((resolve, reject) =>
+    execFile(process.execPath, [cli, "launch"], { env }, (error, _out, stderr) => (error ? reject(error) : resolve({ stderr }))),
+  );
+  const { pid, args } = JSON.parse(readFileSync(argsFile, "utf8")) as { pid: number; args: string[] };
+  process.kill(pid);
+  return { stderr, args, profile: join(data, "open-eyes", "profile") };
+}
+
+test("launch loads the side panel in the browser it opens and registers its helper there", { skip: process.platform === "win32" && "no panel on Windows" }, async () => {
+  const { args, profile } = await launchFake(join(root, "launch-data"));
+  assert.ok(args.includes(`--load-extension=${extensionDir}`), args.join(" "));
+  const manifest = JSON.parse(readFileSync(join(profile, "NativeMessagingHosts", "com.openeyes.panel.json"), "utf8"));
+  assert.deepEqual(manifest.allowed_origins, ["chrome-extension://mmnldkbgfnkjhhlacemfcglgabkefede/"]);
+});
+
+test("launch still opens the browser, and says why, when the helper cannot be registered", { skip: process.platform === "win32" && "no panel on Windows" }, async () => {
+  const data = join(root, "blocked-data");
+  mkdirSync(join(data, "open-eyes", "profile"), { recursive: true });
+  writeFileSync(join(data, "open-eyes", "profile", "NativeMessagingHosts"), "a file where the folder goes");
+  const { stderr, args } = await launchFake(data);
+  assert.match(stderr, /the side panel will not work: could not register its helper/);
+  assert.ok(args.some((arg) => arg.startsWith("--remote-debugging-port=")));
 });

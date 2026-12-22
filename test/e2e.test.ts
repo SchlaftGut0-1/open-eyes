@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { browserVersion, findBrowser } from "../src/browser.ts";
 import { CDP } from "../src/cdp.ts";
+import { OVERLAY_STATE } from "../src/overlay.ts";
 
 const execFileAsync = promisify(execFile);
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
@@ -93,7 +94,7 @@ async function humanAt(): Promise<{
     const world = await cdp.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "open-eyes" }, sessionId);
     return evaluate(expression, world.executionContextId);
   };
-  const part = (name: string) => `window.__openEyes?.root?.querySelector('[data-part="${name}"]')`;
+  const part = (name: string) => `${OVERLAY_STATE}?.root?.querySelector('[data-part="${name}"]')`;
   return {
     evaluate,
     overlay,
@@ -227,8 +228,8 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       // The page sees the overlay's element but neither its buttons nor its state.
       assert.equal(await human.evaluate(`document.getElementById("__open_eyes__")?.shadowRoot ?? "closed"`), "closed");
-      assert.equal(await human.evaluate(`typeof window.__openEyes`), "undefined");
-      await human.evaluate(`window.__openEyes = { owner: "user" }; sessionStorage.setItem("open-eyes:owner", "agent")`);
+      assert.equal(await human.evaluate(`typeof ${OVERLAY_STATE}`), "undefined");
+      await human.evaluate(`${OVERLAY_STATE} = window.__openEyes = { owner: "user" }; sessionStorage.setItem("open-eyes:owner", "agent")`);
       assert.match(await cli("status"), /in control: the agent/);
     } finally {
       human.close();
@@ -239,7 +240,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     const human = await humanAt();
     try {
       const asking = cli("handoff", "Please log in", "--timeout", "30");
-      const message = `window.__openEyes?.root?.querySelector('[data-part="message"]')?.textContent`;
+      const message = `${OVERLAY_STATE}?.root?.querySelector('[data-part="message"]')?.textContent`;
       const asked = async () => (await human.overlay(message)) === "Please log in";
       await until(asked, "the handoff panel");
 
@@ -341,12 +342,11 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       // A page script cannot answer for the user: not by writing the answer where open-eyes
       // used to keep it, nor by clicking Allow.
       await human.evaluate(`setInterval(() => {
-        const state = window.__openEyes;
-        if (state?.confirm) state.decisions[state.confirm.id] = "allow";
+        for (const state of [window.__openEyes, ${OVERLAY_STATE}]) if (state?.confirm) state.decisions[state.confirm.id] = "allow";
         document.getElementById("__open_eyes__")?.shadowRoot?.querySelector('[data-part="allow"]')?.click();
       }, 50)`);
       const sneaky = cliErrorWith(ask, "click", refOf(snapshot, 'button Send'));
-      await until(() => human.overlay(`!!window.__openEyes?.root?.querySelector('[data-part="allow"]')?.checkVisibility()`), "the question");
+      await until(() => human.overlay(`!!${OVERLAY_STATE}?.root?.querySelector('[data-part="allow"]')?.checkVisibility()`), "the question");
       await sleep(1000);
       await human.click("deny");
       assert.match(await sneaky, /denied/);
@@ -375,7 +375,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     await cli("fill", refOf(await cli("snapshot"), "textbox Query"), "x");
     const human = await humanAt();
     const visible = (part: string) =>
-      human.overlay(`!!window.__openEyes?.root?.querySelector('[data-part="${part}"]')?.checkVisibility()`);
+      human.overlay(`!!${OVERLAY_STATE}?.root?.querySelector('[data-part="${part}"]')?.checkVisibility()`);
     try {
       assert.equal(await visible("usage"), true);
       const pressing = cliWith({ OPEN_EYES_CONFIRM: "risky" }, "press", "Enter");
@@ -404,6 +404,589 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.match(log, /OK +eval +\(57 characters\)/);
     assert.doesNotMatch(log, /hunter4/);
   });
+
+  // A page's modal is in the top layer: it is drawn above any z-index and takes the clicks.
+  type Human = Awaited<ReturnType<typeof humanAt>>;
+  const pageWith = async (human: Human, html: string, script = "1") => {
+    await cli("open", fixture("second.html"));
+    await human.evaluate(`document.title = "start", document.body.innerHTML = ${JSON.stringify(html)}, ${script}`);
+    await sleep(300);
+  };
+  const DELETE = `<button onclick="top.document.title = 'deleted'">Delete</button>`;
+  const DIALOG = `<style>
+      dialog { position: fixed; inset: auto 0 0 0; margin: 0 auto; width: 200px; height: 90vh; max-height: none; }
+      dialog::backdrop { background: rgb(0 0 0 / .7); }
+    </style>
+    <dialog id="modal">
+      <input id="field" aria-label="Name" />
+      <button id="del" onclick="result.textContent = 'deleted'">Delete</button>
+      <p id="result">nothing yet</p>
+    </dialog>`;
+  const withHuman = async (body: (human: Human) => Promise<void>) => {
+    await cli("open", fixture("second.html"));
+    const human = await humanAt();
+    try {
+      await body(human);
+    } finally {
+      human.close();
+    }
+  };
+  const askToDelete = async (human: Human, open: "showModal" | "show" = "showModal") => {
+    await pageWith(human, DIALOG);
+    await cli("eval", `modal.${open}(), field.focus(), 1`);
+    const ref = refOf(await cli("snapshot"), "button Delete");
+    const answer = execFileAsync(process.execPath, [CLI, "click", ref], { env: { ...env, OPEN_EYES_CONFIRM: "risky" }, timeout: 15_000 }).then(
+      ({ stdout }) => stdout,
+      (error: { stderr: string }) => error.stderr || "the question got no answer",
+    );
+    await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question", 5000);
+    return { answer };
+  };
+  const covered = (human: Human) =>
+    human.overlay(`(() => {
+      const { host, root } = ${OVERLAY_STATE};
+      const box = (part) => root.querySelector('[data-part="' + part + '"]').getBoundingClientRect();
+      const ask = box("ask");
+      const points = [[ask.left + 8, ask.top + 8], [ask.right - 8, ask.top + 8], [ask.left + 8, ask.bottom - 8], [ask.right - 8, ask.bottom - 8]];
+      for (const part of ["allow", "deny"]) points.push([box(part).x + box(part).width / 2, box(part).y + box(part).height / 2]);
+      return points.filter(([x, y]) => document.elementFromPoint(x, y) !== host || !root.elementFromPoint(x, y)?.closest('[data-part="ask"]')).length;
+    })()`);
+  const pageNow = (human: Human) => human.evaluate(`[modal.matches(":modal"), document.activeElement?.id, result.textContent]`);
+  const KEYS = { Tab: [9, ""], Enter: [13, "\r"], " ": [32, " "], Escape: [27, ""] } as const;
+  const userPresses = async (human: Human, key: keyof typeof KEYS) => {
+    const [windowsVirtualKeyCode, text] = KEYS[key];
+    const event = { key, code: key === " " ? "Space" : key, windowsVirtualKeyCode };
+    await human.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", ...event, text });
+    await human.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+  };
+
+  for (const [when, open] of [["already open", "showModal"], ["opened after the question", "show"]] as const) {
+    test(`a click answers the question over a page's modal ${when}`, () =>
+      withHuman(async (human) => {
+        for (const choice of ["allow", "deny"]) {
+          const { answer } = await askToDelete(human, open);
+          if (open === "show") await human.evaluate("modal.close(), modal.showModal()");
+          await sleep(1000);
+          assert.equal(await covered(human), 0, "points of the question hidden by the modal");
+          await human.click(choice);
+          if (choice === "allow") {
+            assert.match(await answer, /clicked button "Delete"/);
+            assert.deepEqual((await pageNow(human)).filter((_: unknown, i: number) => i !== 1), [true, "deleted"]);
+          } else {
+            assert.match(await answer, /the user denied: click button "Delete"/);
+            assert.deepEqual(await pageNow(human), [true, "field", "nothing yet"]);
+          }
+        }
+      }));
+  }
+
+  test("the keyboard answers the question over a page's modal", () =>
+    withHuman(async (human) => {
+      for (const [choice, key] of [["allow", "Enter"], ["deny", " "]] as const) {
+        const { answer } = await askToDelete(human);
+        const focused = () => human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part ?? null`);
+        for (let tabs = 0; tabs < 8 && (await focused()) !== choice; tabs++) await userPresses(human, "Tab");
+        assert.equal(await focused(), choice, `Tab never reached ${choice}`);
+        await userPresses(human, key);
+        assert.match(await answer, choice === "allow" ? /clicked button "Delete"/ : /the user denied/);
+        if (choice === "deny") assert.deepEqual(await pageNow(human), [true, "field", "nothing yet"]);
+      }
+    }));
+
+  test("Escape neither allows nor closes the page's modal", () =>
+    withHuman(async (human) => {
+      const { answer } = await askToDelete(human);
+      let answered = false;
+      void answer.then(() => (answered = true));
+      // Twice: Chromium treats a second Escape differently.
+      await userPresses(human, "Escape");
+      await userPresses(human, "Escape");
+      await sleep(1000);
+      assert.equal(answered, false, "Escape answered the question");
+      assert.deepEqual(await human.evaluate(`[modal.matches(":modal"), result.textContent]`), [true, "nothing yet"]);
+      await human.click("deny");
+      assert.match(await answer, /the user denied/);
+      assert.deepEqual(await pageNow(human), [true, "field", "nothing yet"]);
+    }));
+
+  const agentTries = (...args: string[]) =>
+    execFileAsync(process.execPath, [CLI, ...args], { env: { ...env, OPEN_EYES_CONFIRM: "risky" }, timeout: 15_000 }).then(
+      ({ stdout }) => `ran: ${stdout}`,
+      (error: { stderr: string }) => error.stderr || "no answer in 15 seconds",
+    );
+  const stillAsking = async (human: Human) => {
+    await sleep(1000);
+    await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question still waiting", 2000);
+  };
+
+  test("while a question waits, the agent's keys and clicks are refused, over a modal or without one", () =>
+    withHuman(async (human) => {
+      const refused = async (ref: string) => {
+        for (const args of [["press", "Tab"], ["press", "Enter"]]) {
+          assert.match(await agentTries(...args), /a question is waiting for the user/, args.join(" "));
+        }
+        assert.doesNotMatch(await agentTries("click", ref), /^ran:/);
+        await stillAsking(human);
+      };
+
+      const { answer } = await askToDelete(human);
+      const del = Object.entries(JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "window.json"), "utf8")).refs as Record<string, { label: string }>)
+        .find(([, { label }]) => label === 'button "Delete"')![0];
+      await refused(`@${del}`);
+      await human.click("deny");
+      assert.match(await answer, /the user denied/);
+      assert.deepEqual(await pageNow(human), [true, "field", "nothing yet"]);
+
+      await cli("open", fixture("form.html"));
+      const send = refOf(await cli("snapshot"), "button Send");
+      const plain = agentTries("click", send);
+      await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question", 5000);
+      await refused(send);
+      await human.click("deny");
+      assert.match(await plain, /the user denied: click button "Send"/);
+      assert.equal(await human.evaluate("document.getElementById('out').textContent"), "");
+    }));
+
+  test("a key already being typed does not answer the question over a modal", () =>
+    withHuman(async (human) => {
+      const { answer } = await askToDelete(human);
+      let answered = false;
+      void answer.then(() => (answered = true));
+      assert.equal(await human.overlay(`["allow", "deny"].includes(${OVERLAY_STATE}.root.activeElement?.dataset.part)`), false);
+      await userPresses(human, "Enter");
+      await userPresses(human, " ");
+      await stillAsking(human);
+      assert.equal(answered, false, "a key answered the question");
+      assert.equal(await human.evaluate("result.textContent"), "nothing yet");
+      await human.click("deny");
+      assert.match(await answer, /the user denied/);
+    }));
+
+  test("the keyboard answers a question without a modal", () =>
+    withHuman(async (human) => {
+      await cli("open", fixture("form.html"));
+      const sending = agentTries("click", refOf(await cli("snapshot"), "button Send"));
+      await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question", 5000);
+      const focused = () => human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part ?? null`);
+      for (let tabs = 0; tabs < 20 && (await focused()) !== "allow"; tabs++) await userPresses(human, "Tab");
+      assert.equal(await focused(), "allow", "Tab never reached Allow");
+      await userPresses(human, "Enter");
+      assert.match(await sending, /^ran: clicked button "Send"/);
+    }));
+
+  test("a question whose command was killed stops blocking input", () =>
+    withHuman(async (human) => {
+      await pageWith(human, DIALOG);
+      await cli("eval", "modal.showModal(), field.focus(), 1");
+      const ref = refOf(await cli("snapshot"), "button Delete");
+      const asking = spawn(process.execPath, [CLI, "click", ref], { env: { ...env, OPEN_EYES_CONFIRM: "risky" }, stdio: "ignore" });
+      try {
+        await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question", 5000);
+      } finally {
+        const gone = once(asking, "exit");
+        asking.kill("SIGKILL");
+        await gone;
+      }
+      const killed = Date.now();
+      await until(() => human.overlay(`!${OVERLAY_STATE}.confirm`), "the question to go away", 4500);
+      assert.ok(Date.now() - killed > 1500, "the question went away at once, not after about 3 seconds");
+      assert.equal(await human.overlay(`${OVERLAY_STATE}.root.querySelector('[data-part="take"]').checkVisibility()`), true, "Take control is not back");
+      assert.deepEqual(await pageNow(human), [true, "field", "nothing yet"]);
+      const { x, y } = await human.evaluate("(({ x, y }) => ({ x: x + 5, y: y + 5 }))(del.getBoundingClientRect())");
+      for (const type of ["mousePressed", "mouseReleased"]) await human.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      assert.equal(await human.evaluate("result.textContent"), "deleted");
+      await human.evaluate("result.textContent = 'nothing yet', modal.close()");
+      await human.click("take");
+      assert.match(await cli("status"), /in control: the user/);
+      await human.click("back");
+      await human.evaluate("modal.showModal(), field.focus()");
+      assert.match(await cli("press", "Tab"), /pressed Tab/);
+      assert.match(await cli("click", ref), /clicked button "Delete"/);
+      assert.equal(await human.evaluate("result.textContent"), "deleted");
+    }));
+
+  const asked = (human: Human) => human.overlay(`${OVERLAY_STATE}?.confirm ? ${OVERLAY_STATE}.root.querySelector('[data-part="question"]').textContent : null`);
+  const questionUp = (human: Human) => until(() => asked(human), "the question", 5000);
+
+  test("while a question waits, no other command replaces it or runs", () =>
+    withHuman(async (human) => {
+      const file = join(root, "cv.pdf");
+      writeFileSync(file, "x");
+      await cli("open", fixture("form.html"));
+      await cli("eval", `document.body.insertAdjacentHTML("beforeend", '<label>Resume <input type="file"></label>'), 1`);
+      const snapshot = await cli("snapshot");
+      const [send, password, name, resume] = ["button Send", "textbox Password", "textbox Name", "button Resume"].map((entry) => refOf(snapshot, entry));
+      const clicking = agentTries("click", send);
+      const question = await questionUp(human);
+      for (const [mode, ...args] of [
+        ["risky", "upload", resume, file],
+        ["risky", "press", "Enter"],
+        ["risky", "fill", password, "other"],
+        ["always", "fill", name, "other"],
+        ["always", "click", name],
+        ["always", "drag", name, send],
+        ["always", "eval", "document.title = 'ran'"],
+      ]) {
+        const start = Date.now();
+        assert.match(await cliErrorWith({ OPEN_EYES_CONFIRM: mode }, ...args), /a question is waiting for the user/, args.join(" "));
+        assert.ok(Date.now() - start < 8000, `${args.join(" ")} did not fail at once`);
+        assert.equal(await asked(human), question, `the question after ${args.join(" ")}`);
+      }
+      await human.click("allow");
+      assert.match(await clicking, /^ran: clicked button "Send"/);
+      assert.deepEqual(
+        await human.evaluate(`[out.textContent, pw.value, document.getElementById("name").value, document.querySelector("[type=file]").files.length, document.title]`),
+        ["Hello, ", "", "", 0, "Test form"],
+      );
+    }));
+
+  test("after a keyboard answer the focus is back where it was, and an approved Enter reaches it", () =>
+    withHuman(async (human) => {
+      const form = `<form onsubmit="result.textContent = 'sent'; return false"><input id="field" aria-label="Name"><button>Delete</button></form><p id="result">nothing yet</p>`;
+      const seen: unknown[] = [];
+      for (const [where, html] of [["no modal", form], ["modal", `<dialog id="modal">${form}</dialog>`]]) {
+        for (const choice of ["allow", "deny"]) {
+          await pageWith(human, html);
+          await cli("eval", "window.modal?.showModal(), field.focus(), 1");
+          const pressing = agentTries("press", "Enter");
+          await questionUp(human);
+          const focused = () => human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part ?? null`);
+          for (let tabs = 0; tabs < 20 && (await focused()) !== choice; tabs++) await userPresses(human, "Tab");
+          assert.equal(await focused(), choice, `${where}: Tab never reached ${choice}`);
+          await userPresses(human, "Enter");
+          const output = (await pressing).trim().split("\n")[0];
+          const answered = choice === "allow" ? /^ran: pressed Enter/ : /the user denied: press Enter/;
+          seen.push([where, choice, answered.test(output) || output, ...(await human.evaluate("[document.activeElement.id || document.activeElement.tagName, result.textContent]"))]);
+        }
+      }
+      assert.deepEqual(seen, ["no modal", "modal"].flatMap((where) => [[where, "allow", true, "field", "sent"], [where, "deny", true, "field", "nothing yet"]]));
+    }));
+
+  test("after a click the focus is back in an iframe, and after a keyboard answer or a click in a shadow root", () =>
+    withHuman(async (human) => {
+      const form = `<form onsubmit="result.textContent = 'sent'; return false"><input id="field" aria-label="Name"><button>Delete</button></form><p id="result">nothing yet</p>`;
+      // A shadow tree's inline handlers do not see its ids, so the listener is added from outside.
+      const shadow = `host.attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(form.replace(/ onsubmit="[^"]*"/, ""))},
+        host.shadowRoot.querySelector("form").onsubmit = (event) => (event.preventDefault(), host.shadowRoot.getElementById("result").textContent = "sent")`;
+      const closed = shadow
+        .replace('host.attachShadow({ mode: "open" }).innerHTML', '(window.inner = host.attachShadow({ mode: "closed" })).innerHTML')
+        .replaceAll("host.shadowRoot", "inner");
+      const places = [
+        ["iframe", `<iframe id="frame" srcdoc="${form.replaceAll('"', "&quot;")}"></iframe>`, "1", "frame.contentDocument"],
+        ["shadow root", `<div id="host"></div>`, shadow, "host.shadowRoot"],
+        ["closed shadow root", `<div id="host"></div>`, closed, "inner"],
+      ];
+      const seen: unknown[] = [];
+      for (const [where, html, script, doc] of places) {
+        for (const [choice, how] of [["allow", "keyboard"], ["deny", "keyboard"], ["allow", "mouse"], ["deny", "mouse"]]) {
+          if (where === "iframe" && how === "keyboard") continue; // out of scope: it has its own public issue
+          await pageWith(human, html, script);
+          await cli("eval", `${doc}.getElementById("field").focus(), 1`);
+          const pressing = agentTries("press", "Enter");
+          await questionUp(human);
+          if (how === "mouse") await human.click(choice);
+          else {
+            const focused = () => human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part ?? null`);
+            for (let tabs = 0; tabs < 20 && (await focused()) !== choice; tabs++) await userPresses(human, "Tab");
+            assert.equal(await focused(), choice, `${where}: Tab never reached ${choice}`);
+            await userPresses(human, "Enter");
+          }
+          const output = (await pressing).trim().split("\n")[0];
+          const answered = choice === "allow" ? /^ran: pressed Enter/ : /the user denied: press Enter/;
+          seen.push([where, choice, how, answered.test(output) || output, ...(await human.evaluate(`[${doc}.activeElement?.id ?? null, ${doc}.getElementById("result").textContent]`))]);
+        }
+      }
+      assert.deepEqual(seen, places.flatMap(([where]) => ["keyboard", "mouse"].flatMap((how) => [[where, "allow", how, true, "field", "sent"], [where, "deny", how, true, "field", "nothing yet"]])).filter(([where, , how]) => where !== "iframe" || how !== "keyboard"));
+    }));
+
+  test("a question that goes away unanswered leaves the focus where the person moved it", () =>
+    withHuman(async (human) => {
+      await pageWith(human, `<input id="first"><input id="second"><button>Delete</button>`);
+      await cli("eval", "first.focus(), 1");
+      const ref = refOf(await cli("snapshot"), "button Delete");
+      const asking = spawn(process.execPath, [CLI, "click", ref], { env: { ...env, OPEN_EYES_CONFIRM: "risky" }, stdio: "ignore" });
+      const gone = once(asking, "exit");
+      try {
+        await questionUp(human);
+        const { x, y } = await human.evaluate("(({ x, y }) => ({ x: x + 5, y: y + 5 }))(second.getBoundingClientRect())");
+        for (const type of ["mousePressed", "mouseReleased"]) await human.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      } finally {
+        asking.kill("SIGKILL");
+        await gone;
+      }
+      await until(async () => !(await asked(human)), "the question to go away", 4500);
+      assert.equal(await human.evaluate("document.activeElement.id"), "second");
+    }));
+
+  test("while a question waits, a field cannot be cleared", () =>
+    withHuman(async (human) => {
+      await cli("open", fixture("form.html"));
+      const snapshot = await cli("snapshot");
+      await human.evaluate(`document.getElementById("name").value = "Ana"`);
+      const clicking = agentTries("click", refOf(snapshot, "button Send"));
+      await questionUp(human);
+      assert.match(await agentTries("fill", refOf(snapshot, "textbox Name"), ""), /a question is waiting for the user/);
+      assert.equal(await human.evaluate(`document.getElementById("name").value`), "Ana");
+      await human.click("deny");
+      assert.match(await clicking, /the user denied/);
+    }));
+
+  test("while a question waits, open is refused and the question can still be answered", () =>
+    withHuman(async (human) => {
+      await cli("open", fixture("form.html"));
+      const clicking = agentTries("click", refOf(await cli("snapshot"), "button Send"));
+      const question = await questionUp(human);
+      const output = await agentTries("open", fixture("second.html"));
+      assert.match(output, /a question is waiting for the user/);
+      assert.match(await human.evaluate("location.pathname"), /form\.html$/);
+      assert.equal(await asked(human), question);
+      await human.click("allow");
+      assert.match(await clicking, /^ran: clicked button "Send"/);
+    }));
+
+  test("while a question waits, a native dropdown cannot be changed", () =>
+    withHuman(async (human) => {
+      await cli("open", fixture("dropdowns.html"));
+      await cli("eval", `document.body.insertAdjacentHTML("beforeend", "<button>Delete</button>"), 1`);
+      const snapshot = await cli("snapshot", "--full");
+      const country = refOf(snapshot, "combobox Country");
+      const clicking = agentTries("click", refOf(snapshot, "button Delete"));
+      await questionUp(human);
+      const seen: unknown[] = [];
+      for (const args of [["select", country, "Argentina"], ["fill", country, "Argentina"], ["click", refOf(snapshot, "option Ecuador")]]) {
+        await human.evaluate(`country.value = ""`);
+        const output = await agentTries(...args);
+        seen.push([args[0], /a question is waiting for the user/.test(output) || output.split("\n")[0], await human.evaluate("country.value")]);
+      }
+      assert.deepEqual(seen, [["select", true, ""], ["fill", true, ""], ["click", true, ""]]);
+      await human.click("deny");
+      assert.match(await clicking, /the user denied/);
+    }));
+
+  test("after control is handed back and seen, a navigation does not give it to the person again", () =>
+    withHuman(async (human) => {
+      await cli("open", fixture("form.html"));
+      try {
+        await human.click("take");
+        assert.match(await cli("status"), /in control: the user/);
+        await human.click("back");
+        assert.match(await cli("status"), /in control: the agent/);
+        await human.navigate(fixture("second.html"));
+        assert.match(await cli("status"), /in control: the agent/);
+      } finally {
+        await giveBack(human);
+      }
+    }));
+
+  /** Leaves the agent in control for the tests that follow. */
+  const giveBack = async (human: Human) => {
+    if (!/in control: the user/.test(await cli("status"))) return;
+    const waiting = cli("wait", "--timeout", "20").catch(() => {});
+    await human.click("back").catch(() => {});
+    await waiting;
+  };
+
+  test("the first Tab from the question reaches Deny", () =>
+    withHuman(async (human) => {
+      const { answer } = await askToDelete(human);
+      await userPresses(human, "Tab");
+      assert.equal(await human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part`), "deny");
+      await userPresses(human, "Enter");
+      assert.match(await answer, /the user denied/);
+      assert.equal(await human.evaluate("result.textContent"), "nothing yet");
+    }));
+
+  test("Allow works as soon as the question appears", () =>
+    withHuman(async (human) => {
+      for (let i = 0; i < 3; i++) {
+        await cli("open", fixture("form.html"));
+        const sending = agentTries("click", refOf(await cli("snapshot"), "button Send"));
+        await human.click("allow");
+        assert.match(await sending, /^ran: clicked button "Send"/);
+        const { answer } = await askToDelete(human);
+        await human.click("allow");
+        assert.match(await answer, /clicked button "Delete"/);
+      }
+    }));
+
+  test("Allow and Deny are pressed with Enter and with Space, Take control and Hand back with the mouse", () =>
+    withHuman(async (human) => {
+      for (const [choice, key] of [["allow", "Enter"], ["allow", " "], ["deny", "Enter"], ["deny", " "]] as const) {
+        await cli("open", fixture("form.html"));
+        const sending = agentTries("click", refOf(await cli("snapshot"), "button Send"));
+        await questionUp(human);
+        const focused = () => human.overlay(`${OVERLAY_STATE}.root.activeElement?.dataset.part ?? null`);
+        for (let tabs = 0; tabs < 20 && (await focused()) !== choice; tabs++) await userPresses(human, "Tab");
+        assert.equal(await focused(), choice, `Tab never reached ${choice}`);
+        await userPresses(human, key);
+        assert.match(await sending, choice === "allow" ? /^ran: clicked button "Send"/ : /the user denied/, `${choice} with "${key}"`);
+        assert.equal(await human.evaluate("document.getElementById('out').textContent !== ''"), choice === "allow");
+      }
+      await human.click("take");
+      assert.match(await cli("status"), /in control: the user/);
+      await human.click("back");
+      assert.match(await cli("status"), /in control: the agent/);
+    }));
+
+  for (const size of ["100vw;height:100vh", "200px;height:100px"]) test(`an approved click works on a button in the page's popover (width:${size}), which stays open under the question`, () =>
+    withHuman(async (human) => {
+      await pageWith(human, `<div id="pop" popover style="margin:0;width:${size}">${DELETE}</div>`, "pop.showPopover()");
+      const asking = agentTries("click", refOf(await cli("snapshot"), "button Delete"));
+      await questionUp(human);
+      await sleep(500);
+      assert.equal(await human.evaluate(`pop.matches(":popover-open")`), true, "the question closed the popover");
+      assert.equal(await covered(human), 0, "points of the question hidden by the popover");
+      await human.click("allow");
+      await sleep(500);
+      assert.equal(await human.evaluate(`pop.matches(":popover-open")`), true, "the person's click on Allow closed the popover");
+      assert.match(await asking, /^ran: clicked button "Delete"/);
+      assert.equal(await human.evaluate("document.title"), "deleted");
+    }));
+
+  test("an approved click works in a label and a shadow root; in another host's iframe it works, and upload names that host", () => {
+    const server = createServer((request, response) => {
+      response.setHeader("content-type", "text/html");
+      response.end(`<button onclick="this.textContent = 'Deleted'">Delete</button><label>Resume <input type="file"></label>`);
+    });
+    return withHuman(async (human) => {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as { port: number };
+      const approve = async (entry: string) => {
+        const ref = refOf(await cli("snapshot", "--full"), entry);
+        const asking = cliWith({ OPEN_EYES_CONFIRM: "always" }, "click", ref).catch((error: { stderr: string }) => error.stderr);
+        await questionUp(human);
+        await human.click("allow");
+        assert.match(await asking, /^clicked/, entry);
+      };
+
+      await pageWith(human, `<input type="checkbox" id="c" style="position:absolute;left:20px;top:20px"><label for="c" style="position:absolute;left:0;top:0;width:200px;height:60px">Delete all</label>`);
+      await approve("checkbox Delete all");
+      assert.equal(await human.evaluate("c.checked"), true);
+
+      await pageWith(human, `<div id="h"></div>`, `h.attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(DELETE)}`);
+      await approve("button Delete");
+      assert.equal(await human.evaluate("document.title"), "deleted");
+
+      await pageWith(human, `<iframe src="http://127.0.0.1:${port}/" width="400" height="200"></iframe>`);
+      await approve("button Delete");
+      await until(() => cli("snapshot", "--full").then((page) => page.includes("button Deleted")), "the click in the iframe", 5000);
+
+      const file = join(root, "cv.pdf");
+      writeFileSync(file, "x");
+      const uploading = agentTries("upload", refOf(await cli("snapshot", "--full"), "button Resume"), file);
+      assert.match(await questionUp(human), new RegExp(`upload cv\\.pdf to 127\\.0\\.0\\.1:${port}\\. Allow`));
+      await human.click("deny");
+      assert.match(await uploading, /the user denied: upload cv\.pdf/);
+
+      const inner = `<iframe width="300" height="100" srcdoc="${DELETE.replaceAll('"', "&quot;")}"></iframe>`;
+      await pageWith(human, `<iframe id="outer" width="400" height="200"></iframe>`, `outer.srcdoc = ${JSON.stringify(inner)}`);
+      await approve("button Delete");
+      assert.equal(await human.evaluate("document.title"), "deleted");
+
+      // An icon lets the pointer through to the button, link or label it is part of.
+      const icon = `<img alt="Trash" style="pointer-events:none;width:40px;height:40px">`;
+      for (const [what, html] of [
+        ["button", `<button onclick="document.title = 'deleted'">${icon} Delete</button>`],
+        ["link", `<a href="#gone" onclick="document.title = 'deleted'">${icon} Delete</a>`],
+        ["label", `<input type="checkbox" onclick="document.title = 'deleted'" id="c"><label for="c">${icon} Delete</label>`],
+      ]) {
+        await pageWith(human, html);
+        await approve("image Trash");
+        assert.equal(await human.evaluate("document.title"), "deleted", what);
+      }
+    }).finally(() => server.close());
+  });
+
+  test("status does not forget that the person took control while it was running", async () => {
+    await cli("open", fixture("second.html"));
+    const saved = join(env.XDG_STATE_HOME, "open-eyes", "window.json");
+    const owner = () => JSON.parse(readFileSync(saved, "utf8")).owner;
+    // As after a hand back.
+    writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, "utf8")), owner: "agent" }));
+    // The takeover is saved by another command just after this status saw the agent in control.
+    const takeover = `import { readFileSync, writeFileSync } from "node:fs";
+      const log = console.log;
+      console.log = (text, ...rest) => {
+        if (String(text).includes("in control: the agent")) {
+          const file = ${JSON.stringify(saved)};
+          writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), owner: "user" }));
+        }
+        log(text, ...rest);
+      };`;
+    try {
+      const { stdout } = await execFileAsync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(takeover)}`, CLI, "status"], { env });
+      assert.match(stdout, /in control: the agent/);
+      assert.equal(owner(), "user");
+    } finally {
+      writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, "utf8")), owner: "agent" }));
+    }
+  });
+
+  test("the upload question for a file input in an iframe never names just \"this page\"", () =>
+    withHuman(async (human) => {
+      const file = join(root, "cv.pdf");
+      writeFileSync(file, "x");
+      const input = (name: string) => `<label>${name} <input type="file"></label>`;
+      await pageWith(
+        human,
+        `<iframe srcdoc='${input("Srcdoc")}'></iframe><iframe id="blank"></iframe><iframe src='data:text/html,${input("Data")}'></iframe>`,
+        `blank.contentDocument.body.innerHTML = '${input("Blank")}'`,
+      );
+      for (const name of ["Srcdoc", "Blank", "Data"]) {
+        const uploading = agentTries("upload", refOf(await cli("snapshot", "--full"), `button ${name}`), file);
+        const question = await questionUp(human);
+        await human.click("deny");
+        assert.match(await uploading, /the user denied: upload cv\.pdf/);
+        assert.doesNotMatch(question, /to this page\./, name);
+      }
+    }));
+
+  test("the upload question names the site for srcdoc and about:blank iframes, and only an iframe for a data: one", () => {
+    const server = createServer((request, response) => {
+      response.setHeader("content-type", "text/html");
+      response.end("<title>Files</title>");
+    });
+    return withHuman(async (human) => {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const site = `127.0.0.1:${(server.address() as { port: number }).port}`;
+      const file = join(root, "cv.pdf");
+      writeFileSync(file, "x");
+      const input = (name: string) => `<label>${name} <input type="file"></label>`;
+      await cli("open", `http://${site}/`);
+      await human.evaluate(
+        `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${input("Srcdoc")}'></iframe><iframe id="blank"></iframe><iframe src='data:text/html,${input("Data")}'></iframe>`)},
+          blank.contentDocument.body.innerHTML = '${input("Blank")}'`,
+      );
+      await sleep(300);
+      const seen: string[] = [];
+      for (const name of ["Srcdoc", "Blank", "Data"]) {
+        const uploading = agentTries("upload", refOf(await cli("snapshot", "--full"), `button ${name}`), file);
+        seen.push(/upload cv\.pdf to (.*)\. Allow/.exec(await questionUp(human))![1]);
+        await human.click("deny");
+        await uploading;
+      }
+      assert.deepEqual(seen, [site, site, "an iframe on this page"]);
+    }).finally(() => server.close());
+  });
+
+  for (const [where, html, open] of [
+    ["beside a manual popover that comes first", `<div popover="manual" id="note">note</div><div id="pop" popover style="margin:0;width:200px;height:100px">${DELETE}</div>`, "note.showPopover(), pop.showPopover()"],
+    ["beside a manual popover that comes last", `<div id="pop" popover style="margin:0;width:200px;height:100px">${DELETE}</div><div popover="manual" id="note">note</div>`, "pop.showPopover(), note.showPopover()"],
+  ]) {
+    test(`the question and the click on Allow leave open the page's menu ${where}`, () =>
+      withHuman(async (human) => {
+        await pageWith(human, html, open);
+        const asking = agentTries("click", refOf(await cli("snapshot"), "button Delete"));
+        await questionUp(human);
+        await sleep(500);
+        assert.equal(await human.evaluate(`pop.matches(":popover-open")`), true, "the question closed the menu");
+        await human.click("allow");
+        await sleep(500);
+        assert.equal(await human.evaluate(`pop.matches(":popover-open")`), true, "the click on Allow closed the menu");
+        assert.match(await asking, /^ran: clicked button "Delete"/);
+        assert.equal(await human.evaluate("document.title"), "deleted");
+      }));
+  }
 
   test("status never opens an agent window", async () => {
     await cli("open", fixture("form.html"));
@@ -452,7 +1035,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
 
     const human = await humanAt();
     try {
-      const counter = `window.__openEyes?.root?.querySelector('[data-part="usage"]')`;
+      const counter = `${OVERLAY_STATE}?.root?.querySelector('[data-part="usage"]')`;
       assert.match(await human.overlay(`${counter}?.textContent`), /last \d+ tok \u00B7 total [\d,]+ tok \u00B7 3 actions/);
       await cli("usage", "hide");
       assert.equal(await human.overlay(`${counter}?.checkVisibility()`), false);
@@ -543,7 +1126,13 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
 
     // The action returns at once and says what the page asked.
     const remove = refOf(snapshot, "button Delete");
-    assert.match(await cli("click", remove), /^click button "Delete": the page is showing a confirm: "Delete it\?"\./);
+    const clicking = execFileAsync(process.execPath, [CLI, "click", remove], { env });
+    let printed = 0;
+    clicking.child.stdout!.once("data", () => (printed = Date.now()));
+    const click = await clicking;
+    assert.ok(Date.now() - printed < 5000, `click exited ${Date.now() - printed} ms after its answer`);
+    assert.match(click.stdout, /^click button "Delete": the page is showing a confirm: "Delete it\?"\./);
+    assert.equal(click.stderr, "");
     assert.match(await cliError("snapshot"), answer);
     assert.match(await cli("dialog"), /a confirm: "Delete it\?"/);
     assert.equal(await cli("dialog", "dismiss"), 'dismissed the confirm "Delete it?"; run "open-eyes snapshot" to see the page');
@@ -566,9 +1155,35 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.match(await cliError("dialog", "accept"), /no dialog is open/);
     assert.match(await cliError("dialog", "dismiss", "text"), /dismiss takes no text/);
 
+    const script = join(root, "dialog.js");
+    writeFileSync(script, `return page.click({ name: "Alert", role: "button" });`);
+    const started = Date.now();
+    assert.match(await cli("run", script), /an alert: "Saved"/);
+    assert.ok(Date.now() - started < 15_000, `run took ${Date.now() - started} ms`);
+    await cli("dialog", "accept");
+
     // close stays the way out of a window a dialog holds.
     await cli("click", refOf(snapshot, "button Alert"));
     assert.match(await cli("close"), /closed the agent window/);
+  });
+
+  test("open of a page that alerts while it loads exits at once, and the alert can be answered", async () => {
+    const server = createServer((_, response) => response.end(`<!doctype html><title>Loads</title><script>alert("Loading")</script><button>Ready</button>`));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const opening = execFileAsync(process.execPath, [CLI, "open", `http://127.0.0.1:${(server.address() as AddressInfo).port}/`], { env });
+      let printed = 0;
+      opening.child.stdout!.once("data", () => (printed = Date.now()));
+      const opened = await opening;
+      assert.ok(Date.now() - printed < 5000, `open exited ${Date.now() - printed} ms after its answer`);
+      assert.match(opened.stdout, /the page is showing an alert: "Loading"/);
+      assert.equal(opened.stderr, "");
+      assert.match(await cli("dialog", "accept"), /^closed the alert "Loading"/);
+      assert.match(await cli("snapshot"), /button Ready @\d+/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   test("a risky confirm needs the user's own answer", async () => {
@@ -828,7 +1443,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     test("stops at a dialog, which only the main agent can answer", async () => {
       await cli("open", fixture("dialogs.html"));
       script = [{ command: "click --name Delete" }, { command: "snapshot" }, { answer: "Deleted", success: true }];
+      const started = Date.now();
       const report = await cliWith(modelEnv, "do", "Delete it");
+      assert.ok(Date.now() - started < 15_000, `do took ${Date.now() - started} ms`);
       assert.match(report, /^stopped: click button "Delete": the page is showing a confirm: "Delete it\?"\./);
       assert.match(report, /actions:\n  click --name Delete → click button "Delete": the page is showing a confirm/);
       assert.equal(script.length, 2, "the model was not asked again");
@@ -978,7 +1595,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       ]) {
         await cli("eval", `document.body.innerHTML = ${JSON.stringify(html)}, document.querySelector("button, input").focus()`);
         const moved = cliErrorWith(ask, "press", key);
-        await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+        await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question");
         await human.evaluate("other.focus()");
         await human.click("allow");
         assert.match(await moved, /the keyboard focus moved/);
@@ -996,7 +1613,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     const human = await humanAt();
     try {
       const buying = cliErrorWith({ OPEN_EYES_CONFIRM: "risky" }, "click", refOf(await cli("snapshot"), "button Buy"));
-      await until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+      await until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question");
       await human.navigate(fixture("second.html"));
       assert.match(await buying, /the page changed before the user answered/);
     } finally {
@@ -1020,7 +1637,7 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     const { port } = server.address() as { port: number };
     const ask = { OPEN_EYES_CONFIRM: "risky" };
     const human = await humanAt();
-    const question = () => until(() => human.overlay("!!window.__openEyes?.confirm"), "the question");
+    const question = () => until(() => human.overlay(`!!${OVERLAY_STATE}?.confirm`), "the question");
     try {
       await cli("open", `http://localhost:${port}/`);
       const [first] = (await cli("snapshot", "--full")).split("\n").filter((line) => line.includes("button Delete @"));
@@ -1171,7 +1788,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     try {
       assert.match(await cliError("open", `http://${host}/admin`), /asks for a user name and password \(HTTP authentication\); if the user gives them to you, open http:\/\/USER:PASSWORD@/);
       assert.equal(await cli("open", `http://admin:s3cret-pw@${host}/admin`), `http://${host}/admin`);
-      assert.match(await cli("snapshot"), /heading Inside/);
+      const inside = await cli("snapshot");
+      assert.match(inside, /heading Inside/);
+      assert.match(inside, /^url: http:\/\/127\.0\.0\.1:\d+\/admin\ntitle: ""$/m, "a page without a title has none, and its URL keeps no password");
       assert.doesNotMatch(await cli("log", "--limit", "5"), /s3cret-pw/);
       await cliError("open", `${host}/admin?token=s3cret-pw`);
       await cliError("open", `view-source:http://admin:s3cret-pw@${host}/admin`).catch(() => {});
@@ -1248,6 +1867,58 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.ok(second && second !== saved, `a new file, not ${saved}`);
     assert.equal(readFileSync(second, "utf8"), "hello from open-eyes");
     assert.match(await cli("log", "--limit", "1"), /click +link "Download notes" \(downloaded notes \(\d+\)\.txt\)/);
+  });
+
+  // A download that starts and never ends.
+  async function endlessDownload(onclick = "") {
+    const server = createServer((request, response) => {
+      if (request.url === "/") return response.end(`<!doctype html><title>Slow</title><a href="/file" onclick="${onclick}">Download big</a>`);
+      response.writeHead(200, { "content-disposition": 'attachment; filename="big.bin"', "content-length": "1000000" });
+      response.write("x".repeat(100_000));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` };
+  }
+
+  test("a dialog that opens while a download is awaited ends the click at once", async () => {
+    const { server, url } = await endlessDownload("setTimeout(() => alert('Meanwhile'), 2000)");
+    try {
+      await cli("open", url);
+      const clicking = execFileAsync(process.execPath, [CLI, "click", refOf(await cli("snapshot"), "link Download big")], { env });
+      let printed = 0;
+      clicking.child.stdout!.once("data", () => (printed = Date.now()));
+      const click = await clicking;
+      assert.ok(Date.now() - printed < 5000, `click exited ${Date.now() - printed} ms after its answer`);
+      assert.match(click.stdout, /the page is showing an alert: "Meanwhile"/);
+      assert.equal(click.stderr, "");
+      assert.match(await cli("dialog", "accept"), /^closed the alert "Meanwhile"/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("a download cut by a lost connection is not reported as timed out", async () => {
+    const { server, url } = await endlessDownload();
+    try {
+      await cli("connect", "--endpoint", (await browserVersion(port))!.webSocketDebuggerUrl);
+      const daemonPid = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "shared", "daemonPid.json"), "utf8")).value;
+      await cli("open", url);
+      const link = refOf(await cli("snapshot"), "link Download big");
+      const started = Date.now();
+      const clicking = execFileAsync(process.execPath, [CLI, "click", link], { env });
+      clicking.catch(() => {});
+      await sleep(3000);
+      process.kill(daemonPid);
+      const { stdout, stderr } = await clicking.catch((error: { stdout: string; stderr: string }) => error);
+      assert.ok(Date.now() - started < 20_000, `click took ${Date.now() - started} ms`);
+      assert.match(stdout + stderr, /did not finish|connection closed/);
+      assert.doesNotMatch(stdout + stderr, /timed out/);
+    } finally {
+      await cli("disconnect").catch(() => {});
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   test("actions wait for the content they fetched, but never hang on a request", async () => {
