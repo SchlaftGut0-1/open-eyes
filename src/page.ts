@@ -8,12 +8,13 @@ import { audit, type AuditEntry } from "./audit.ts";
 import { describeDialog, openDialog, type Dialog } from "./dialogs.ts";
 import type { CDP } from "./cdp.ts";
 import { browserControl, overlayControl, TAKEN_BY_USER, type Control } from "./control.ts";
-import { decisionExpression, OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
+import { ASKING_EXPRESSION, ASKING_OVER_PAGE_EXPRESSION, decisionExpression, FOCUS_LOST_EXPRESSION, OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
 import { blockedReason, isRiskyClick, loadPolicy, PolicyError, type Policy } from "./policy.ts";
 import { formatSnapshot, nodeKey, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
 import { space, spaceDir, stateDir, type Ref, type State } from "./state.ts";
 import { diffLines, findLines, interactiveIndexes, paginate, refsByName, subtree, viewportView, type Position } from "./view.ts";
 
+type Point = { x: number; y: number };
 export type Box = { x: number; y: number; width: number; height: number };
 
 /** An element to act on: a ref from a snapshot ("@3"), or its accessible name and role. */
@@ -182,6 +183,36 @@ const IS_DISABLED = `function () {
   return this.matches?.(":disabled") || this.getAttribute?.("aria-disabled") === "true";
 }`;
 
+/** What a click on an icon or text inside it presses. */
+const CONTROLS = [
+  "button, a, label, summary",
+  ...["button", "link", "checkbox", "radio", "switch", "tab", "option", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "gridcell"].map((role) => `[role=${role}]`),
+].join(", ");
+
+// Whether a click in the middle of the element would land on something else. What is inside it
+// or its label passes the click on. When the element lets pointer events through, what is
+// around it gets the click: only the control the element belongs to may.
+const IS_COVERED = `function () {
+  const { x, y, width, height } = this.getBoundingClientRect();
+  const point = [x + width / 2, y + height / 2];
+  let hit = this.getRootNode().elementFromPoint(...point);
+  if (!hit) return false;
+  if ([this, ...(this.labels ?? [])].some((el) => el.contains(hit))) return false;
+  for (const slot of this.querySelectorAll("slot")) {
+    // For text put straight into a slot, elementFromPoint gives the element the text was written in.
+    const text = getComputedStyle(slot).pointerEvents !== "none";
+    if (slot.assignedNodes({ flatten: true }).some((node) => node.contains(hit) || (text && node instanceof Text && node.parentElement === hit))) return false;
+  }
+  for (let inner; (inner = hit.shadowRoot?.elementFromPoint(...point)) && inner !== hit; ) hit = inner;
+  let reached = false;
+  for (let el = this, root; el; el = el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null)) {
+    root = el.getRootNode();
+    reached ||= el === hit;
+    if (el.matches(${JSON.stringify(CONTROLS)})) return !reached;
+  }
+  return true;
+}`;
+
 // Loaded and showing something. Some sites load again right after the first load, so the
 // document may still be loading here.
 const HAS_CONTENT = `document.readyState === "complete" && ((document.body?.innerText.trim() ?? "") !== "" || !!document.body?.querySelector("a[href], button, input, select, textarea, [role]"))`;
@@ -244,6 +275,8 @@ function withoutLogin(url: string): string {
   return parsed.href;
 }
 
+const QUESTION_WAITING = "a question is waiting for the user in the agent window; wait until they answer it, then try again";
+
 const BLOCKED_BY_DIALOG =
   "the page is not responding: it is running a script that never ends, or showing a dialog " +
   "(alert, confirm or prompt) that open-eyes cannot answer. Ask the user to answer it in the " +
@@ -292,6 +325,7 @@ export class Page {
       ? browserControl((method, params) => cdp.send(method, params), () => this.#state.targetId, draw)
       : overlayControl(draw, async () => {
           const owner = ((await this.#evaluateInOverlayWorld(OWNER_EXPRESSION).catch(() => null)) as Owner) ?? null;
+          if (owner) this.#state.owner = owner; // The page may forget it in a navigation.
           return owner ?? (this.#state.owner === "user" ? "user" : null);
         });
     cdp.on("Target.attachedToTarget", ({ sessionId: session, targetInfo }, parentSession) => {
@@ -334,6 +368,13 @@ export class Page {
   #refuseIfDialog(): void {
     const dialog = openDialog(this.#state.targetId);
     if (dialog) throw new Error(describeDialog(dialog));
+  }
+
+  /** Only the user answers a question: until then no command may send input, which could press Allow. */
+  async #refuseWhileAsking(expression = ASKING_EXPRESSION): Promise<void> {
+    if (await this.#evaluateInOverlayWorld(expression).catch(() => false)) {
+      throw new Error(QUESTION_WAITING);
+    }
   }
 
   /** Resolves with the dialog the page opens, if it opens one before `stop` is called. */
@@ -383,7 +424,9 @@ export class Page {
     return this.#audited("open", target, async () => {
       const reason = blockedReason(this.#policy, target);
       if (reason) throw new PolicyError("blocked", reason);
+      await this.#refuseWhileAsking();
       await this.#announce({ label: `opening ${parsed ? `${parsed.origin}${parsed.pathname}` : target}` });
+      await this.#refuseWhileAsking();
       const { errorText } = await this.#send<{ errorText?: string }>("Page.navigate", { url: target });
       if (errorText === "net::ERR_INVALID_AUTH_CREDENTIALS" && parsed) {
         throw new Error(
@@ -408,6 +451,7 @@ export class Page {
   async snapshot(options: SnapshotOptions = {}): Promise<string> {
     this.#refuseIfDialog();
     await this.#guard();
+    await this.#refuseWhileAsking(ASKING_OVER_PAGE_EXPRESSION);
     if (options.interactive && options.diff) throw new Error("--interactive cannot be combined with --diff");
     // Only --find needs table rows; other snapshots stay as small as they were.
     const captured = await this.#capture({ rows: options.find !== undefined });
@@ -522,6 +566,7 @@ export class Page {
         entry.action = "select";
         entry.target = `${label} → ${text}`;
         await this.#announce({ label: `choose "${text}" in ${label}`, x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        await this.#refuseWhileAsking();
         const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
           objectId: object.objectId,
           functionDeclaration: CHOOSE_OPTION,
@@ -573,7 +618,11 @@ export class Page {
       const rule = presses ? (base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined;
       const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
       const before = await focus();
-      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
+      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined).finally(async () => {
+        // The overlay cannot see a focus inside a closed shadow root, so it could not give it back.
+        const lost = before && (await this.#evaluateInOverlayWorld(FOCUS_LOST_EXPRESSION).catch(() => false));
+        if (lost) await this.#sendIn(before.frame, "DOM.focus", { backendNodeId: before.backendNodeId }).catch(() => {});
+      });
       return this.#withDownloads(entry, async () => {
         const network = await this.#trackNetwork();
         const moved = await focus().then((now) => now?.node !== before?.node, () => true);
@@ -608,7 +657,10 @@ export class Page {
       const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
       const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: FIND_FILE_INPUT });
       if (!result.objectId) throw new Error(`${label} is not a file input and no file input belongs to it`);
-      const host = URL.parse(await this.url())?.host || "this page";
+      const path = (await this.#placeOf(backendNodeId, frame))?.path;
+      // An iframe without an address of its own (srcdoc, about:blank) belongs to the page around it.
+      const address = path?.findLast(({ url }) => !/^(about:|$)/.test(url))?.url ?? "";
+      const host = URL.parse(address)?.host || (path?.length === 1 && !frame ? "this page" : "an iframe on this page");
       await this.#confirm(`upload ${names} to ${host}`, true);
       await this.#sendIn(frame, "DOM.setFileInputFiles", { files: paths, objectId: result.objectId });
       return `uploaded ${names} to ${label}${await this.#observe(entry.url)}`;
@@ -706,6 +758,7 @@ export class Page {
     entry.target = `${selectLabel} → ${name.replace(/^"|"$/g, "")}`;
     const box = await this.#locate(node.backendNodeId, selectRef ? `@${selectRef}` : "the dropdown", frame);
     await this.#announce({ label: `choose ${name} in ${selectLabel}`, x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    await this.#refuseWhileAsking();
     const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration: CHOOSE_THIS_OPTION,
@@ -726,6 +779,7 @@ export class Page {
       const box = await this.#locate(backendNodeId, ref, frame);
       await this.#announce({ label: `choose "${option}" in ${label}`, x: box.x + box.width / 2, y: box.y + box.height / 2 });
       const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
+      await this.#refuseWhileAsking();
       const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
         objectId: object.objectId,
         functionDeclaration: CHOOSE_OPTION,
@@ -911,6 +965,7 @@ export class Page {
    */
   async handoff(message: string | undefined, timeoutMs = 600_000): Promise<string> {
     const owner = await this.#control.handoff(message);
+    if (message !== undefined && owner === null) throw new Error("the message could not be shown in the agent window, so the user was not asked; try again");
     if (owner !== "user") return "the agent is in control; the user has not taken over";
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -960,6 +1015,7 @@ export class Page {
     if (frame && !this.#frames.has(frame)) await this.#frameContents(); // Attaches to the iframes.
     const session = frame ? this.#frames.get(frame)?.session : this.#sessionId;
     if (!session) throw new Error(`that iframe is gone; run "open-eyes snapshot" again`);
+    if (/^(Input\.(dispatch|insert)|DOM\.(focus|setFileInputFiles)$)/.test(method)) await this.#refuseWhileAsking(); // One may have appeared during the action.
     return this.#cdp.send<T>(method, params, session).catch((error: Error) => {
       throw error.message.endsWith(TAKEN_BY_USER) ? new Error(USER_IN_CONTROL) : error;
     });
@@ -1308,7 +1364,9 @@ export class Page {
   /** A click on an icon or text presses the button or link around it. */
   async #riskyControl(backendNodeId: number, frame?: string): Promise<string | undefined> {
     if (this.#policy.confirm !== "risky") return undefined;
+    await this.#refuseWhileAsking(); // Over a modal the question makes the page inert, and Chromium drops what is inert from this tree.
     const { nodes } = await this.#sendIn<{ nodes: AXNode[] }>(frame, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
+    await this.#refuseWhileAsking(); // One may have appeared while the tree was read.
     let node = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
     while (node) {
       const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
@@ -1320,7 +1378,8 @@ export class Page {
   }
 
   /** The focused element, and what pressing it would do when `submitsRiskyForm` is given and it is risky. */
-  async #focused(submitsRiskyForm?: string): Promise<{ node: string; on?: string } | undefined> {
+  async #focused(submitsRiskyForm?: string): Promise<{ node: string; backendNodeId: number; frame?: string; on?: string } | undefined> {
+    await this.#refuseWhileAsking(); // As in #riskyControl: the focus and what is inert are the question's.
     const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
     let found: { node: AXNode; frame?: string } | undefined;
     // Documents and iframes holding the focus are marked focused too; the innermost one, listed last, has it.
@@ -1329,14 +1388,16 @@ export class Page {
         if (node.backendDOMNodeId && node.properties?.some(({ name, value }) => name === "focused" && value.value)) found = { node, frame: tree.frame };
       }
     }
+    await this.#refuseWhileAsking();
     if (!found) return undefined;
     const { node, frame } = found;
     const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
-    const key = nodeKey(frame, node.backendDOMNodeId!);
-    if (!submitsRiskyForm) return { node: key };
-    if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
-    if ((await this.#callOn(node.backendDOMNodeId!, frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
-    return { node: key };
+    const backendNodeId = node.backendDOMNodeId!;
+    const focused = { node: nodeKey(frame, backendNodeId), backendNodeId, frame };
+    if (!submitsRiskyForm) return focused;
+    if (isRiskyClick(label)) return { ...focused, on: ` on ${label}` };
+    if ((await this.#callOn(backendNodeId, frame, submitsRiskyForm)) === true) return { ...focused, on: ` on ${label}, which submits a form` };
+    return focused;
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */
@@ -1360,6 +1421,7 @@ export class Page {
           this.#allowed.push(action);
           return true;
         }
+        if (decision === "busy") throw new Error(QUESTION_WAITING);
         if (decision === "deny") {
           reason = `the user denied: ${action}`;
           break;
@@ -1367,10 +1429,10 @@ export class Page {
         await sleep(300);
       }
     } catch (error) {
-      await this.#overlay({ type: "idle" });
+      await this.#overlay({ type: "idle", id });
       throw error;
     }
-    await this.#overlay({ type: "idle" });
+    await this.#overlay({ type: "idle", id });
     throw new PolicyError("denied", reason);
   }
 
@@ -1462,13 +1524,66 @@ export class Page {
     }
   }
 
-  /** Throws if the element left its document or its place while the user was asked: the answer was for it there. */
+  /** Throws unless the element is where the user was asked about it, and uncovered: the answer was for it there. */
   async #stillAt(backendNodeId: number, ref: string, frame: string | undefined, box: Box): Promise<void> {
     const now = await this.#locate(backendNodeId, ref, frame, { scroll: false }).catch(() => undefined);
     const keys = ["x", "y", "width", "height"] as const;
-    if (now && keys.every((k) => Math.abs(now[k] - box[k]) <= 1)) return;
+    const still = now && keys.every((k) => Math.abs(now[k] - box[k]) <= 1);
+    if (still && !(await this.#covered(backendNodeId, frame, { x: box.x + box.width / 2, y: box.y + box.height / 2 }))) return;
     await this.#overlay({ type: "idle" });
+    if (still) throw new Error(`something on the page covers ${ref}, so the click would not land on it; run "open-eyes snapshot" again`);
     throw new Error(`${ref} moved or is gone before the user's answer was used; run "open-eyes snapshot" again`);
+  }
+
+  /** Whether a click at `point` of the window would land on something else, in the element's document or one around it. */
+  async #covered(backendNodeId: number, frame: string | undefined, point: Point): Promise<boolean> {
+    const place = await this.#placeOf(backendNodeId, frame);
+    if (!place) return true;
+    if (frame || place.path.length > 1) {
+      const inner = await this.#pointIn(frame, point);
+      if (!inner || (await this.#hit(frame, inner))?.frameId !== place.path.at(-1)!.id) return true;
+    }
+    const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: place.objectId, functionDeclaration: IS_COVERED, returnByValue: true });
+    return result.value !== false;
+  }
+
+  /** The element in open-eyes' world, and the frames from the top of its session down to the one holding it. */
+  async #placeOf(backendNodeId: number, frame?: string): Promise<{ objectId: string; path: { id: string; url: string }[] } | undefined> {
+    type Tree = { frame: { id: string; url: string }; childFrames?: Tree[] };
+    const paths = (tree: Tree, above: Tree["frame"][] = []): Tree["frame"][][] => {
+      const path = [...above, tree.frame];
+      return [path, ...(tree.childFrames ?? []).flatMap((child) => paths(child, path))];
+    };
+    const { frameTree } = await this.#sendIn<{ frameTree: Tree }>(frame, "Page.getFrameTree");
+    for (const path of paths(frameTree)) {
+      const objectId = await this.#sendIn(frame, "Page.createIsolatedWorld", { frameId: path.at(-1)!.id, worldName: OVERLAY_WORLD })
+        .then(({ executionContextId }) => this.#sendIn(frame, "DOM.resolveNode", { backendNodeId, executionContextId }))
+        .then(({ object }) => object.objectId as string, () => undefined); // That frame is gone.
+      if (!objectId) continue;
+      // Chromium resolves a node in the world of any frame of the session, not only its own.
+      const functionDeclaration = "function () { return this.ownerDocument === document; }";
+      const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true });
+      if (result.value === true) return { objectId, path };
+    }
+    return undefined;
+  }
+
+  /** `point` of the window as the cross-origin `frame` measures it, or undefined if a page around it covers it there. */
+  async #pointIn(frame: string | undefined, point: Point): Promise<Point | undefined> {
+    if (!frame) return point;
+    const { parent, owner } = this.#frames.get(frame) ?? {};
+    const outer = owner === undefined ? undefined : await this.#pointIn(parent, point);
+    if (!outer || (await this.#hit(parent, outer))?.backendNodeId !== owner) return undefined;
+    const { model } = await this.#sendIn<{ model: { content: number[] } }>(parent, "DOM.getBoxModel", { backendNodeId: owner });
+    return { x: outer.x - model.content[0], y: outer.y - model.content[1] };
+  }
+
+  /** What a click at `point` lands on, also inside the iframes that share `frame`'s session. */
+  async #hit(frame: string | undefined, point: Point): Promise<{ backendNodeId: number; frameId: string } | undefined> {
+    const { cssLayoutViewport: scrolled } = await this.#sendIn(frame, "Page.getLayoutMetrics");
+    // It takes whole pixels, counted from the top of the document.
+    const at = { x: Math.round(point.x + scrolled.pageX), y: Math.round(point.y + scrolled.pageY) };
+    return this.#sendIn(frame, "DOM.getNodeForLocation", at).catch(() => undefined);
   }
 
   /** Whether any part of the box is inside the window. */
