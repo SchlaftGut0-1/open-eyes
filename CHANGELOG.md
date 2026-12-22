@@ -30,6 +30,8 @@ All notable changes to open-eyes are documented here. The format follows
 - The question can be answered with the keyboard: Tab to a button, then Enter or Space.
 - The question of a command that was stopped goes away after about 3 seconds.
 - `handoff` says so when its message could not be shown, instead of waiting for you.
+- A command that opens a dialog of the page ends as soon as it answers. Before, it kept running
+  for another 60 seconds (#290).
 
 ## [0.8.0] - 2026-12-06
 

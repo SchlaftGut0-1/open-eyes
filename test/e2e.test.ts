@@ -1126,7 +1126,13 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
 
     // The action returns at once and says what the page asked.
     const remove = refOf(snapshot, "button Delete");
-    assert.match(await cli("click", remove), /^click button "Delete": the page is showing a confirm: "Delete it\?"\./);
+    const clicking = execFileAsync(process.execPath, [CLI, "click", remove], { env });
+    let printed = 0;
+    clicking.child.stdout!.once("data", () => (printed = Date.now()));
+    const click = await clicking;
+    assert.ok(Date.now() - printed < 5000, `click exited ${Date.now() - printed} ms after its answer`);
+    assert.match(click.stdout, /^click button "Delete": the page is showing a confirm: "Delete it\?"\./);
+    assert.equal(click.stderr, "");
     assert.match(await cliError("snapshot"), answer);
     assert.match(await cli("dialog"), /a confirm: "Delete it\?"/);
     assert.equal(await cli("dialog", "dismiss"), 'dismissed the confirm "Delete it?"; run "open-eyes snapshot" to see the page');
@@ -1149,9 +1155,35 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.match(await cliError("dialog", "accept"), /no dialog is open/);
     assert.match(await cliError("dialog", "dismiss", "text"), /dismiss takes no text/);
 
+    const script = join(root, "dialog.js");
+    writeFileSync(script, `return page.click({ name: "Alert", role: "button" });`);
+    const started = Date.now();
+    assert.match(await cli("run", script), /an alert: "Saved"/);
+    assert.ok(Date.now() - started < 15_000, `run took ${Date.now() - started} ms`);
+    await cli("dialog", "accept");
+
     // close stays the way out of a window a dialog holds.
     await cli("click", refOf(snapshot, "button Alert"));
     assert.match(await cli("close"), /closed the agent window/);
+  });
+
+  test("open of a page that alerts while it loads exits at once, and the alert can be answered", async () => {
+    const server = createServer((_, response) => response.end(`<!doctype html><title>Loads</title><script>alert("Loading")</script><button>Ready</button>`));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const opening = execFileAsync(process.execPath, [CLI, "open", `http://127.0.0.1:${(server.address() as AddressInfo).port}/`], { env });
+      let printed = 0;
+      opening.child.stdout!.once("data", () => (printed = Date.now()));
+      const opened = await opening;
+      assert.ok(Date.now() - printed < 5000, `open exited ${Date.now() - printed} ms after its answer`);
+      assert.match(opened.stdout, /the page is showing an alert: "Loading"/);
+      assert.equal(opened.stderr, "");
+      assert.match(await cli("dialog", "accept"), /^closed the alert "Loading"/);
+      assert.match(await cli("snapshot"), /button Ready @\d+/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   test("a risky confirm needs the user's own answer", async () => {
@@ -1411,7 +1443,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     test("stops at a dialog, which only the main agent can answer", async () => {
       await cli("open", fixture("dialogs.html"));
       script = [{ command: "click --name Delete" }, { command: "snapshot" }, { answer: "Deleted", success: true }];
+      const started = Date.now();
       const report = await cliWith(modelEnv, "do", "Delete it");
+      assert.ok(Date.now() - started < 15_000, `do took ${Date.now() - started} ms`);
       assert.match(report, /^stopped: click button "Delete": the page is showing a confirm: "Delete it\?"\./);
       assert.match(report, /actions:\n  click --name Delete → click button "Delete": the page is showing a confirm/);
       assert.equal(script.length, 2, "the model was not asked again");
@@ -1833,6 +1867,58 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     assert.ok(second && second !== saved, `a new file, not ${saved}`);
     assert.equal(readFileSync(second, "utf8"), "hello from open-eyes");
     assert.match(await cli("log", "--limit", "1"), /click +link "Download notes" \(downloaded notes \(\d+\)\.txt\)/);
+  });
+
+  // A download that starts and never ends.
+  async function endlessDownload(onclick = "") {
+    const server = createServer((request, response) => {
+      if (request.url === "/") return response.end(`<!doctype html><title>Slow</title><a href="/file" onclick="${onclick}">Download big</a>`);
+      response.writeHead(200, { "content-disposition": 'attachment; filename="big.bin"', "content-length": "1000000" });
+      response.write("x".repeat(100_000));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` };
+  }
+
+  test("a dialog that opens while a download is awaited ends the click at once", async () => {
+    const { server, url } = await endlessDownload("setTimeout(() => alert('Meanwhile'), 2000)");
+    try {
+      await cli("open", url);
+      const clicking = execFileAsync(process.execPath, [CLI, "click", refOf(await cli("snapshot"), "link Download big")], { env });
+      let printed = 0;
+      clicking.child.stdout!.once("data", () => (printed = Date.now()));
+      const click = await clicking;
+      assert.ok(Date.now() - printed < 5000, `click exited ${Date.now() - printed} ms after its answer`);
+      assert.match(click.stdout, /the page is showing an alert: "Meanwhile"/);
+      assert.equal(click.stderr, "");
+      assert.match(await cli("dialog", "accept"), /^closed the alert "Meanwhile"/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  test("a download cut by a lost connection is not reported as timed out", async () => {
+    const { server, url } = await endlessDownload();
+    try {
+      await cli("connect", "--endpoint", (await browserVersion(port))!.webSocketDebuggerUrl);
+      const daemonPid = JSON.parse(readFileSync(join(env.XDG_STATE_HOME, "open-eyes", "shared", "daemonPid.json"), "utf8")).value;
+      await cli("open", url);
+      const link = refOf(await cli("snapshot"), "link Download big");
+      const started = Date.now();
+      const clicking = execFileAsync(process.execPath, [CLI, "click", link], { env });
+      clicking.catch(() => {});
+      await sleep(3000);
+      process.kill(daemonPid);
+      const { stdout, stderr } = await clicking.catch((error: { stdout: string; stderr: string }) => error);
+      assert.ok(Date.now() - started < 20_000, `click took ${Date.now() - started} ms`);
+      assert.match(stdout + stderr, /did not finish|connection closed/);
+      assert.doesNotMatch(stdout + stderr, /timed out/);
+    } finally {
+      await cli("disconnect").catch(() => {});
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   test("actions wait for the content they fetched, but never hang on a request", async () => {
