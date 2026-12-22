@@ -8,12 +8,13 @@ import { audit, type AuditEntry } from "./audit.ts";
 import { describeDialog, openDialog, type Dialog } from "./dialogs.ts";
 import type { CDP } from "./cdp.ts";
 import { browserControl, overlayControl, TAKEN_BY_USER, type Control } from "./control.ts";
-import { ASKING_EXPRESSION, ASKING_OVER_PAGE_EXPRESSION, decisionExpression, OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
+import { ASKING_EXPRESSION, ASKING_OVER_PAGE_EXPRESSION, decisionExpression, FOCUS_LOST_EXPRESSION, OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
 import { blockedReason, isRiskyClick, loadPolicy, PolicyError, type Policy } from "./policy.ts";
 import { formatSnapshot, nodeKey, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
 import { space, spaceDir, stateDir, type Ref, type State } from "./state.ts";
 import { diffLines, findLines, interactiveIndexes, paginate, refsByName, subtree, viewportView, type Position } from "./view.ts";
 
+type Point = { x: number; y: number };
 export type Box = { x: number; y: number; width: number; height: number };
 
 /** An element to act on: a ref from a snapshot ("@3"), or its accessible name and role. */
@@ -182,18 +183,32 @@ const IS_DISABLED = `function () {
   return this.matches?.(":disabled") || this.getAttribute?.("aria-disabled") === "true";
 }`;
 
-// Whether a click in the middle of the element would land on something that covers it. What is
-// inside it or its label passes the click on, and an element around it cannot cover it: that
-// one gets the click when the element lets pointer events through.
+/** What a click on an icon or text inside it presses. */
+const CONTROLS = [
+  "button, a, label, summary",
+  ...["button", "link", "checkbox", "radio", "switch", "tab", "option", "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem", "gridcell"].map((role) => `[role=${role}]`),
+].join(", ");
+
+// Whether a click in the middle of the element would land on something else. What is inside it
+// or its label passes the click on. When the element lets pointer events through, what is
+// around it gets the click: only the control the element belongs to may.
 const IS_COVERED = `function () {
   const { x, y, width, height } = this.getBoundingClientRect();
-  const hit = this.getRootNode().elementFromPoint(x + width / 2, y + height / 2);
+  const point = [x + width / 2, y + height / 2];
+  let hit = this.getRootNode().elementFromPoint(...point);
   if (!hit) return false;
-  const slotted = [...this.querySelectorAll("slot")].flatMap((slot) => slot.assignedElements({ flatten: true }));
-  if ([this, ...(this.labels ?? []), ...slotted].some((el) => el.contains(hit))) return false;
-  for (let el = this, root; el; el = root instanceof ShadowRoot ? root.host : null) {
-    if (hit.contains(el)) return false;
+  if ([this, ...(this.labels ?? [])].some((el) => el.contains(hit))) return false;
+  for (const slot of this.querySelectorAll("slot")) {
+    // For text put straight into a slot, elementFromPoint gives the element the text was written in.
+    const text = getComputedStyle(slot).pointerEvents !== "none";
+    if (slot.assignedNodes({ flatten: true }).some((node) => node.contains(hit) || (text && node instanceof Text && node.parentElement === hit))) return false;
+  }
+  for (let inner; (inner = hit.shadowRoot?.elementFromPoint(...point)) && inner !== hit; ) hit = inner;
+  let reached = false;
+  for (let el = this, root; el; el = el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null)) {
     root = el.getRootNode();
+    reached ||= el === hit;
+    if (el.matches(${JSON.stringify(CONTROLS)})) return !reached;
   }
   return true;
 }`;
@@ -603,7 +618,11 @@ export class Page {
       const rule = presses ? (base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined;
       const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
       const before = await focus();
-      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
+      await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined).finally(async () => {
+        // The overlay cannot see a focus inside a closed shadow root, so it could not give it back.
+        const lost = before && (await this.#evaluateInOverlayWorld(FOCUS_LOST_EXPRESSION).catch(() => false));
+        if (lost) await this.#sendIn(before.frame, "DOM.focus", { backendNodeId: before.backendNodeId }).catch(() => {});
+      });
       return this.#withDownloads(entry, async () => {
         const network = await this.#trackNetwork();
         const moved = await focus().then((now) => now?.node !== before?.node, () => true);
@@ -631,16 +650,17 @@ export class Page {
         if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`no such file: ${path}`);
       }
       const names = paths.map((path) => basename(path)).join(", ");
-      const { backendNodeId, label, ref, frame, url } = await this.#resolve(target);
+      const { backendNodeId, label, ref, frame } = await this.#resolve(target);
       entry.target = `${label} <- ${names}`;
       const box = await this.#locate(backendNodeId, ref, frame);
       await this.#announce({ label: `upload ${names} to ${label}`, x: box.x + box.width / 2, y: box.y + box.height / 2 });
       const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
       const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: FIND_FILE_INPUT });
       if (!result.objectId) throw new Error(`${label} is not a file input and no file input belongs to it`);
-      // An iframe without an address of its own (srcdoc) belongs to the page around it.
-      const { frameTree } = await this.#sendIn<{ frameTree: { frame: { url: string } } }>(frame, "Page.getFrameTree");
-      const host = URL.parse(url ?? "")?.host || URL.parse(frameTree.frame.url)?.host || (url || frame ? "an iframe on this page" : "this page");
+      const path = (await this.#placeOf(backendNodeId, frame))?.path;
+      // An iframe without an address of its own (srcdoc, about:blank) belongs to the page around it.
+      const address = path?.findLast(({ url }) => !/^(about:|$)/.test(url))?.url ?? "";
+      const host = URL.parse(address)?.host || (path?.length === 1 && !frame ? "this page" : "an iframe on this page");
       await this.#confirm(`upload ${names} to ${host}`, true);
       await this.#sendIn(frame, "DOM.setFileInputFiles", { files: paths, objectId: result.objectId });
       return `uploaded ${names} to ${label}${await this.#observe(entry.url)}`;
@@ -1358,7 +1378,7 @@ export class Page {
   }
 
   /** The focused element, and what pressing it would do when `submitsRiskyForm` is given and it is risky. */
-  async #focused(submitsRiskyForm?: string): Promise<{ node: string; on?: string } | undefined> {
+  async #focused(submitsRiskyForm?: string): Promise<{ node: string; backendNodeId: number; frame?: string; on?: string } | undefined> {
     await this.#refuseWhileAsking(); // As in #riskyControl: the focus and what is inert are the question's.
     const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
     let found: { node: AXNode; frame?: string } | undefined;
@@ -1372,11 +1392,12 @@ export class Page {
     if (!found) return undefined;
     const { node, frame } = found;
     const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
-    const key = nodeKey(frame, node.backendDOMNodeId!);
-    if (!submitsRiskyForm) return { node: key };
-    if (isRiskyClick(label)) return { node: key, on: ` on ${label}` };
-    if ((await this.#callOn(node.backendDOMNodeId!, frame, submitsRiskyForm)) === true) return { node: key, on: ` on ${label}, which submits a form` };
-    return { node: key };
+    const backendNodeId = node.backendDOMNodeId!;
+    const focused = { node: nodeKey(frame, backendNodeId), backendNodeId, frame };
+    if (!submitsRiskyForm) return focused;
+    if (isRiskyClick(label)) return { ...focused, on: ` on ${label}` };
+    if ((await this.#callOn(backendNodeId, frame, submitsRiskyForm)) === true) return { ...focused, on: ` on ${label}, which submits a form` };
+    return focused;
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. */
@@ -1508,25 +1529,61 @@ export class Page {
     const now = await this.#locate(backendNodeId, ref, frame, { scroll: false }).catch(() => undefined);
     const keys = ["x", "y", "width", "height"] as const;
     const still = now && keys.every((k) => Math.abs(now[k] - box[k]) <= 1);
-    if (still && !(await this.#covered(backendNodeId, frame))) return;
+    if (still && !(await this.#covered(backendNodeId, frame, { x: box.x + box.width / 2, y: box.y + box.height / 2 }))) return;
     await this.#overlay({ type: "idle" });
     if (still) throw new Error(`something on the page covers ${ref}, so the click would not land on it; run "open-eyes snapshot" again`);
     throw new Error(`${ref} moved or is gone before the user's answer was used; run "open-eyes snapshot" again`);
   }
 
-  async #covered(backendNodeId: number, frame?: string): Promise<boolean> {
-    type Tree = { frame: { id: string }; childFrames?: Tree[] };
-    const ids = (tree: Tree): string[] => [tree.frame.id, ...(tree.childFrames ?? []).flatMap(ids)];
-    const { frameTree } = await this.#sendIn<{ frameTree: Tree }>(frame, "Page.getFrameTree");
-    for (const frameId of ids(frameTree)) {
-      const object = await this.#sendIn(frame, "Page.createIsolatedWorld", { frameId, worldName: OVERLAY_WORLD })
-        .then(({ executionContextId }) => this.#sendIn(frame, "DOM.resolveNode", { backendNodeId, executionContextId }))
-        .then((resolved) => resolved.object, () => undefined); // The element is in another frame.
-      if (!object) continue;
-      const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: IS_COVERED, returnByValue: true });
-      return result.value !== false;
+  /** Whether a click at `point` of the window would land on something else, in the element's document or one around it. */
+  async #covered(backendNodeId: number, frame: string | undefined, point: Point): Promise<boolean> {
+    const place = await this.#placeOf(backendNodeId, frame);
+    if (!place) return true;
+    if (frame || place.path.length > 1) {
+      const inner = await this.#pointIn(frame, point);
+      if (!inner || (await this.#hit(frame, inner))?.frameId !== place.path.at(-1)!.id) return true;
     }
-    return true;
+    const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: place.objectId, functionDeclaration: IS_COVERED, returnByValue: true });
+    return result.value !== false;
+  }
+
+  /** The element in open-eyes' world, and the frames from the top of its session down to the one holding it. */
+  async #placeOf(backendNodeId: number, frame?: string): Promise<{ objectId: string; path: { id: string; url: string }[] } | undefined> {
+    type Tree = { frame: { id: string; url: string }; childFrames?: Tree[] };
+    const paths = (tree: Tree, above: Tree["frame"][] = []): Tree["frame"][][] => {
+      const path = [...above, tree.frame];
+      return [path, ...(tree.childFrames ?? []).flatMap((child) => paths(child, path))];
+    };
+    const { frameTree } = await this.#sendIn<{ frameTree: Tree }>(frame, "Page.getFrameTree");
+    for (const path of paths(frameTree)) {
+      const objectId = await this.#sendIn(frame, "Page.createIsolatedWorld", { frameId: path.at(-1)!.id, worldName: OVERLAY_WORLD })
+        .then(({ executionContextId }) => this.#sendIn(frame, "DOM.resolveNode", { backendNodeId, executionContextId }))
+        .then(({ object }) => object.objectId as string, () => undefined); // That frame is gone.
+      if (!objectId) continue;
+      // Chromium resolves a node in the world of any frame of the session, not only its own.
+      const functionDeclaration = "function () { return this.ownerDocument === document; }";
+      const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true });
+      if (result.value === true) return { objectId, path };
+    }
+    return undefined;
+  }
+
+  /** `point` of the window as the cross-origin `frame` measures it, or undefined if a page around it covers it there. */
+  async #pointIn(frame: string | undefined, point: Point): Promise<Point | undefined> {
+    if (!frame) return point;
+    const { parent, owner } = this.#frames.get(frame) ?? {};
+    const outer = owner === undefined ? undefined : await this.#pointIn(parent, point);
+    if (!outer || (await this.#hit(parent, outer))?.backendNodeId !== owner) return undefined;
+    const { model } = await this.#sendIn<{ model: { content: number[] } }>(parent, "DOM.getBoxModel", { backendNodeId: owner });
+    return { x: outer.x - model.content[0], y: outer.y - model.content[1] };
+  }
+
+  /** What a click at `point` lands on, also inside the iframes that share `frame`'s session. */
+  async #hit(frame: string | undefined, point: Point): Promise<{ backendNodeId: number; frameId: string } | undefined> {
+    const { cssLayoutViewport: scrolled } = await this.#sendIn(frame, "Page.getLayoutMetrics");
+    // It takes whole pixels, counted from the top of the document.
+    const at = { x: Math.round(point.x + scrolled.pageX), y: Math.round(point.y + scrolled.pageY) };
+    return this.#sendIn(frame, "DOM.getNodeForLocation", at).catch(() => undefined);
   }
 
   /** Whether any part of the box is inside the window. */

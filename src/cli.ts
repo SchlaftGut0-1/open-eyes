@@ -28,7 +28,7 @@ import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
 import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
-import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces, type State } from "./state.ts";
+import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces, windowSavedAt, type State } from "./state.ts";
 import { activeTrace, deleteTraces, formatCommand, listTraces, readTrace, recordStep, startTrace, stopTrace, toExample, tracesDir } from "./trace.ts";
 
 const HELP = `open-eyes: give your AI agent eyes on a real browser, while you watch.
@@ -297,6 +297,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "status": {
+      const savedAt = windowSavedAt();
       const state = loadState();
       if (state.daemonPid) {
         print(`browser: your everyday browser, connected through the open-eyes daemon (pid ${state.daemonPid})`);
@@ -317,7 +318,8 @@ async function main(argv: string[]): Promise<void> {
           cdp.close();
         }
       } finally {
-        saveState(state);
+        // What another command saved meanwhile is newer, such as the user taking control.
+        if (windowSavedAt() === savedAt) saveState(state);
       }
     }
     case "connect": {

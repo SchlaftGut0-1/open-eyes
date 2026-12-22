@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -142,6 +142,9 @@ function readState(file: string): ReturnType<typeof parseState> {
 
 /** Where a space keeps its agent window; only that space writes it. */
 const windowFile = (name: string) => join(spaceDir(name), "window.json");
+
+/** When a command last saved this space's agent window. */
+export const windowSavedAt = () => statSync(windowFile(space()), { throwIfNoEntry: false })?.mtimeMs;
 
 type Shared = { port?: number; daemonPid?: number; showTokens?: boolean };
 const SHARED = ["port", "daemonPid", "showTokens"] as const;

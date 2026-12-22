@@ -11,11 +11,12 @@ All notable changes to open-eyes are documented here. The format follows
 - Only one question waits for your answer at a time. Before, a second command could replace
   the text while you read it, so your Allow could go to another action. Now the second
   command stops and says that a question is waiting.
-- While a question waits, other commands cannot click, type, open another page or change a
-  dropdown.
+- While a question waits, the commands that act on the page (`click`, `fill`, `press`, `select`,
+  `open` and the like) stop and say so. `eval` does not yet (#294).
 - After you allow a click, open-eyes checks again that it will land on the element you approved,
   and stops if it would not.
-- The upload question names the site of the iframe that gets the file, not the page around it.
+- The upload question names the site of the iframe that gets the file, not the page around it, or
+  says "an iframe on this page" when the iframe has no site of its own.
 - Who is in control and what you answered are kept more strictly apart from the page.
 
 ### Changed

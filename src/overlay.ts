@@ -99,6 +99,7 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       // Chromium lets a dialog refuse only the first Escape, unless the key itself is cancelled.
       const escape = event.key === "Escape" && ask.matches(":modal");
       if (!ours && !escape && !(held && event.key === held)) return;
+      if (ours && event.type === "click" && event.isTrusted && event.defaultPrevented) return; // For the listener on root.
       event.stopImmediatePropagation();
       if (event.type === "mousedown" || event.type === "pointerdown" || escape || !ours) event.preventDefault(); // Keep focus.
     };
@@ -172,6 +173,12 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       "background:rgb(17 17 17 / .85);color:#fff;font:500 12px/1.4 ui-monospace,monospace;" +
       "box-shadow:0 4px 16px rgb(0 0 0 / .25);");
 
+    const press = (name) => {
+      // The page may have put Allow where the user was about to press something else.
+      if (name === "allow" && (JSON.stringify(ask.getBoundingClientRect()) !== state.place || performance.now() - state.moved < 500)) return;
+      actions[name]();
+      render();
+    };
     // Each button asks for a popover that never opens. The browser itself picks the button that was
     // pressed, before any listener of the page can move it, and tells only our closed root.
     for (const name in actions) {
@@ -180,14 +187,16 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       target.popover = "manual";
       target.addEventListener("beforetoggle", (event) => {
         event.preventDefault();
-        // The page may have put Allow where the user was about to press something else.
-        if (name === "allow" && (JSON.stringify(ask.getBoundingClientRect()) !== state.place || performance.now() - state.moved < 500)) return;
-        actions[name]();
-        render();
+        press(name);
       });
       root.querySelector('[data-part="' + name + '"]').setAttribute("popovertarget", name);
     }
-
+    // Chromium opens no popover for a click the page cancelled before the shield saw it.
+    root.addEventListener("click", (event) => {
+      event.stopImmediatePropagation();
+      const button = event.target.closest("[popovertarget]");
+      if (button) press(button.getAttribute("popovertarget"));
+    }, true);
   }
   if (!host.isConnected) (document.body ?? document.documentElement).appendChild(host);
   const get = (name) => state.root.querySelector('[data-part="' + name + '"]');
@@ -317,6 +326,9 @@ export const ASKING_EXPRESSION = `!!${OVERLAY_STATE}?.confirm`;
 
 /** Whether that question has the keyboard focus or makes the page inert, so a snapshot would show it instead of the page. */
 export const ASKING_OVER_PAGE_EXPRESSION = `${ASKING_EXPRESSION} && (document.activeElement === ${OVERLAY_STATE}.host || !!${OVERLAY_STATE}.root.querySelector('[data-part="ask"]').open)`;
+
+/** Whether nothing of the page has the focus, as after a question the overlay could not give it back from. */
+export const FOCUS_LOST_EXPRESSION = `[document.body, ${OVERLAY_STATE}?.host].includes(document.activeElement)`;
 
 /** Reads the owner without drawing anything. The page can write sessionStorage, so it never says "agent" from there. */
 export const OWNER_EXPRESSION = `${OVERLAY_STATE}?.owner ?? (() => {

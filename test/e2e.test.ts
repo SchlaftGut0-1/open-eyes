@@ -668,9 +668,13 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       // A shadow tree's inline handlers do not see its ids, so the listener is added from outside.
       const shadow = `host.attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(form.replace(/ onsubmit="[^"]*"/, ""))},
         host.shadowRoot.querySelector("form").onsubmit = (event) => (event.preventDefault(), host.shadowRoot.getElementById("result").textContent = "sent")`;
+      const closed = shadow
+        .replace('host.attachShadow({ mode: "open" }).innerHTML', '(window.inner = host.attachShadow({ mode: "closed" })).innerHTML')
+        .replaceAll("host.shadowRoot", "inner");
       const places = [
         ["iframe", `<iframe id="frame" srcdoc="${form.replaceAll('"', "&quot;")}"></iframe>`, "1", "frame.contentDocument"],
         ["shadow root", `<div id="host"></div>`, shadow, "host.shadowRoot"],
+        ["closed shadow root", `<div id="host"></div>`, closed, "inner"],
       ];
       const seen: unknown[] = [];
       for (const [where, html, script, doc] of places) {
@@ -873,7 +877,49 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.match(await questionUp(human), new RegExp(`upload cv\\.pdf to 127\\.0\\.0\\.1:${port}\\. Allow`));
       await human.click("deny");
       assert.match(await uploading, /the user denied: upload cv\.pdf/);
+
+      const inner = `<iframe width="300" height="100" srcdoc="${DELETE.replaceAll('"', "&quot;")}"></iframe>`;
+      await pageWith(human, `<iframe id="outer" width="400" height="200"></iframe>`, `outer.srcdoc = ${JSON.stringify(inner)}`);
+      await approve("button Delete");
+      assert.equal(await human.evaluate("document.title"), "deleted");
+
+      // An icon lets the pointer through to the button, link or label it is part of.
+      const icon = `<img alt="Trash" style="pointer-events:none;width:40px;height:40px">`;
+      for (const [what, html] of [
+        ["button", `<button onclick="document.title = 'deleted'">${icon} Delete</button>`],
+        ["link", `<a href="#gone" onclick="document.title = 'deleted'">${icon} Delete</a>`],
+        ["label", `<input type="checkbox" onclick="document.title = 'deleted'" id="c"><label for="c">${icon} Delete</label>`],
+      ]) {
+        await pageWith(human, html);
+        await approve("image Trash");
+        assert.equal(await human.evaluate("document.title"), "deleted", what);
+      }
     }).finally(() => server.close());
+  });
+
+  test("status does not forget that the person took control while it was running", async () => {
+    await cli("open", fixture("second.html"));
+    const saved = join(env.XDG_STATE_HOME, "open-eyes", "window.json");
+    const owner = () => JSON.parse(readFileSync(saved, "utf8")).owner;
+    // As after a hand back.
+    writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, "utf8")), owner: "agent" }));
+    // The takeover is saved by another command just after this status saw the agent in control.
+    const takeover = `import { readFileSync, writeFileSync } from "node:fs";
+      const log = console.log;
+      console.log = (text, ...rest) => {
+        if (String(text).includes("in control: the agent")) {
+          const file = ${JSON.stringify(saved)};
+          writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), owner: "user" }));
+        }
+        log(text, ...rest);
+      };`;
+    try {
+      const { stdout } = await execFileAsync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(takeover)}`, CLI, "status"], { env });
+      assert.match(stdout, /in control: the agent/);
+      assert.equal(owner(), "user");
+    } finally {
+      writeFileSync(saved, JSON.stringify({ ...JSON.parse(readFileSync(saved, "utf8")), owner: "agent" }));
+    }
   });
 
   test("the upload question for a file input in an iframe never names just \"this page\"", () =>
@@ -894,6 +940,34 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
         assert.doesNotMatch(question, /to this page\./, name);
       }
     }));
+
+  test("the upload question names the site for srcdoc and about:blank iframes, and only an iframe for a data: one", () => {
+    const server = createServer((request, response) => {
+      response.setHeader("content-type", "text/html");
+      response.end("<title>Files</title>");
+    });
+    return withHuman(async (human) => {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const site = `127.0.0.1:${(server.address() as { port: number }).port}`;
+      const file = join(root, "cv.pdf");
+      writeFileSync(file, "x");
+      const input = (name: string) => `<label>${name} <input type="file"></label>`;
+      await cli("open", `http://${site}/`);
+      await human.evaluate(
+        `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${input("Srcdoc")}'></iframe><iframe id="blank"></iframe><iframe src='data:text/html,${input("Data")}'></iframe>`)},
+          blank.contentDocument.body.innerHTML = '${input("Blank")}'`,
+      );
+      await sleep(300);
+      const seen: string[] = [];
+      for (const name of ["Srcdoc", "Blank", "Data"]) {
+        const uploading = agentTries("upload", refOf(await cli("snapshot", "--full"), `button ${name}`), file);
+        seen.push(/upload cv\.pdf to (.*)\. Allow/.exec(await questionUp(human))![1]);
+        await human.click("deny");
+        await uploading;
+      }
+      assert.deepEqual(seen, [site, site, "an iframe on this page"]);
+    }).finally(() => server.close());
+  });
 
   for (const [where, html, open] of [
     ["beside a manual popover that comes first", `<div popover="manual" id="note">note</div><div id="pop" popover style="margin:0;width:200px;height:100px">${DELETE}</div>`, "note.showPopover(), pop.showPopover()"],
