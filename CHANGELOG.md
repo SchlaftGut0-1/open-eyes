@@ -6,11 +6,12 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 ### Security
 
-- Only one question waits for your answer at a time. Before, a second command could replace
-  the text while you read it, so your Allow could go to another action. Now the second
-  command stops and says that a question is waiting.
+- Only one question waits for your answer at a time, so your answer always goes to the action
+  you read. A second command that needs to ask stops and says that a question is waiting.
 - While a question waits, the commands that act on the page (`click`, `fill`, `press`, `select`,
   `open` and the like) stop and say so. `eval` does not yet (#294).
 - After you allow a click, open-eyes checks again that it will land on the element you approved,
@@ -18,6 +19,14 @@ All notable changes to open-eyes are documented here. The format follows
 - The upload question names the site of the iframe that gets the file, not the page around it, or
   says "an iframe on this page" when the iframe has no site of its own.
 - Who is in control and what you answered are kept more strictly apart from the page.
+- In open-eyes Browser, while you control a tab the agent can only read it: the browser refuses
+  its input, navigation and scripts, also in iframes. Build the browser again to get this.
+
+### Added
+
+- open-eyes Browser shows its spaces at the bottom of the tab rail. Each is a browser profile
+  with its own logins, and you can create, edit and delete them there. These are not the
+  spaces of `--space`.
 
 ### Changed
 
@@ -32,6 +41,12 @@ All notable changes to open-eyes are documented here. The format follows
 - `handoff` says so when its message could not be shown, instead of waiting for you.
 - A command that opens a dialog of the page ends as soon as it answers. Before, it kept running
   for another 60 seconds (#290).
+- `click` and `press` work with current builds of open-eyes Browser, which refused the way
+  0.8.0 saves downloads (#282). There, downloads go where you chose in the browser.
+- After an action fails, your own downloads go to your usual folder again.
+- `launch` says why when the side panel will not work.
+- `status` no longer overwrites what another command saved meanwhile, such as you taking control.
+- open-eyes Browser shows the error page when a site cannot be reached, instead of crashing the tab.
 
 ## [0.8.0] - 2026-12-06
 
@@ -430,7 +445,8 @@ cost 11,423 tokens now costs 5,121.
   `eval`, multi-step `run` scripts, a live overlay showing each action, and an agent
   skill.
 
-[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.5.0...v0.6.0

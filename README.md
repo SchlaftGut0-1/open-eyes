@@ -27,7 +27,7 @@ what it is doing** as it happens.
   `open-eyes handoff "Please log in"` and wait for you.
 - **Guardrails against prompt injection.** Allow and block lists keep the agent on the
   sites you choose; risky actions (paying, sending, deleting, submitting, typing a
-  password) wait for your **Allow / Deny** on screen; every action is logged.
+  password) wait for your **Deny / Allow** on screen; every action is logged.
 - **Cheap eyes.** `snapshot` shows what is on screen as compact text with stable `@N`
   refs, plus an outline of the rest, so the model reads structure instead of burning
   tokens on screenshots. Every action reports only what it changed, and `--find`,
