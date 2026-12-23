@@ -13,8 +13,8 @@ All notable changes to open-eyes are documented here. The format follows
 - The browser itself now asks "Allow it?", in a dialog over the tab, instead of open-eyes
   drawing the question in the page. The page cannot draw over it, move it or answer it, and its
   scripts stop while you decide.
-- After you allow a click, a drag or a key, open-eyes stops if the element was renamed or now
-  submits something else. Typing a password stops if the focus left its field.
+- After you allow a click, a drag or a key, open-eyes stops if the element was renamed, or if it
+  submits a form now and did not before. Typing a password stops if the focus left its field.
 - The question shows the whole action. When it would not fit in the browser's dialog, such as an
   upload of many files, open-eyes does nothing and says so. A long name in a script with very
   wide letters can still need scrolling (#304).
