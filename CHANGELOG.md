@@ -6,6 +6,8 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Security
 
 - The browser itself now asks "Allow it?", in a dialog over the tab, instead of open-eyes
@@ -24,6 +26,11 @@ All notable changes to open-eyes are documented here. The format follows
 - The question's buttons are the browser's: OK allows, Cancel denies. Enter presses OK, so an OK
   in the first second does not count and the question comes back.
 - The agent cannot answer the question with `open-eyes dialog`.
+
+### Fixed
+
+- Your answer no longer closes a menu of the page (#291) or takes the focus from a field in an
+  iframe (#293).
 
 ## [0.9.0] - 2026-12-22
 
@@ -464,7 +471,8 @@ cost 11,423 tokens now costs 5,121.
   `eval`, multi-step `run` scripts, a live overlay showing each action, and an agent
   skill.
 
-[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SchlaftGut0-1/open-eyes/compare/v0.6.0...v0.7.0
