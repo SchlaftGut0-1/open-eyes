@@ -13,10 +13,11 @@ All notable changes to open-eyes are documented here. The format follows
   scripts stop while you decide.
 - After you allow a click, a drag or a key, open-eyes stops if the element was renamed or now
   submits something else. Typing a password stops if the focus left its field.
-- The question shows the whole action. When it is too long to show, such as an upload of very
-  many files, open-eyes does nothing and says so.
+- The question shows the whole action. When it would not fit in the browser's dialog, such as an
+  upload of many files, open-eyes does nothing and says so. A long name in a script with very
+  wide letters can still need scrolling (#304).
 - While a question waits, every command that needs the page stops and says so, `eval`, `handoff`
-  and `snapshot` too.
+  and `snapshot` too. A command that was already running stops as well, instead of hanging.
 
 ### Changed
 

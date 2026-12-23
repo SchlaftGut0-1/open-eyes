@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CDP } from "./cdp.ts";
-import { forgetQuestion, readQuestion } from "./question.ts";
+import { forgetDeadQuestion, QUESTION_START, questionWaiting, readQuestion } from "./question.ts";
 import { isAlive, readJson, socketPathFor, spaceDir } from "./state.ts";
 
 /**
@@ -148,14 +148,13 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
   setInterval(() => {
     if (asking === undefined || isAlive(asking)) return;
     asking = undefined;
-    forgetQuestion();
+    forgetDeadQuestion();
     cdp.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});
   }, 1000).unref();
   cdp.on("Page.javascriptDialogOpening", ({ type, message, defaultPrompt }, session) => {
     if (session !== sessionId) return;
-    const question = readQuestion();
-    if (question && question.message === message) {
-      asking = question.pid;
+    if (type === "confirm" && message.startsWith(QUESTION_START) && questionWaiting()) {
+      asking = readQuestion()?.pid;
       return;
     }
     current = { targetId, type, message, defaultPrompt };

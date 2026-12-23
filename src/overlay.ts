@@ -6,7 +6,7 @@ export type Owner = "agent" | "user" | null;
 
 export type OverlayCommand =
   | ({ type: "action"; busy?: boolean } & OverlayAction)
-  | { type: "idle" } // No click is being sent: enable the overlay buttons.
+  | { type: "idle" }
   | { type: "show" }
   | { type: "hide" }
   | { type: "handoff"; message?: string } // Give control to the user.
@@ -80,12 +80,11 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     // a click "outside" them, and a pressed button takes keyboard focus, either of which
     // would undo what the agent was doing. The shield runs before the page's own document
     // listeners and stops the event. The browser still presses the button (see popovertarget below).
-    let held = null;
+    let heldOnOverlay = null;
     const shield = (event) => {
       const ours = event.composedPath().includes(host);
-      // A key pressed on a button stays ours until released, though the press already hid the button.
-      if (event.type === "keydown" && !event.repeat) held = ours ? event.key : null;
-      if (!ours && !(held && event.key === held)) return;
+      if (event.type === "keydown" && !event.repeat) heldOnOverlay = ours ? event.key : null;
+      if (!ours && !(heldOnOverlay && event.key === heldOnOverlay)) return;
       if (ours && event.type === "click" && event.isTrusted && event.defaultPrevented) return; // For the listener on root.
       event.stopImmediatePropagation();
       if (event.type === "mousedown" || event.type === "pointerdown" || !ours) event.preventDefault(); // Keep focus.
@@ -177,7 +176,6 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
       : "\u{1F441} open-eyes · " + (space === "default" ? "" : space + " · ") + state.label;
     get("take").style.display = user || !buttons ? "none" : "";
     get("panel").style.display = user && buttons ? "" : "none";
-    // Panels come first: the counter must never cover Hand back.
     get("usage").style.display = state.usage && !user ? "" : "none";
     get("usage").textContent = state.usage ? "\u{1FA99} " + state.usage : "";
     get("message").textContent = state.message || "Do what you need, then hand control back to the agent.";

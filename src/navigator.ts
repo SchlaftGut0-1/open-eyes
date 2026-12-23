@@ -1,5 +1,6 @@
 import { takeFlag, takeNumber, takeOption, takeTarget } from "./args.ts";
 import { USER_IN_CONTROL, type Page } from "./page.ts";
+import { QUESTION_WAITING } from "./question.ts";
 import { PolicyError } from "./policy.ts";
 
 /** An OpenAI-compatible chat endpoint, such as Ollama or llama.cpp's llama-server. */
@@ -227,6 +228,7 @@ export async function navigate(page: Page, goal: string, endpoint: Endpoint, opt
         lastFailed = false;
       } catch (error) {
         const message = (error as Error).message;
+        if (message === QUESTION_WAITING) throw error;
         // The user said no, or took over: stop here and let the main agent decide.
         if ((error instanceof PolicyError && error.outcome === "denied") || message === USER_IN_CONTROL) {
           actions.push(`${command} → error: ${message}`);
