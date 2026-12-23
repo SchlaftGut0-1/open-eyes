@@ -130,6 +130,14 @@ export function parseState(raw: unknown): Omit<State, "port"> & { port?: number 
   };
 }
 
+export function readJson<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch {
+    return undefined;
+  }
+}
+
 function readState(file: string): ReturnType<typeof parseState> {
   let raw: unknown;
   try {

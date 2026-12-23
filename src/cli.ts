@@ -22,6 +22,7 @@ import { audit, readAudit } from "./audit.ts";
 import { extensionDir, installHost, registerHost, runPanelHost, uninstallHost } from "./extension.ts";
 import { runDaemon } from "./daemon.ts";
 import { answerDialog, describeDialog, openDialog, runWatcher } from "./dialogs.ts";
+import { QUESTION_WAITING, questionWaiting } from "./question.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
 import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
@@ -428,6 +429,7 @@ async function main(argv: string[]): Promise<void> {
     case "__dialogs": // Started by page commands; not for direct use.
       return runWatcher(need(args[0], "__dialogs <endpoint> <target>"), need(args[1], "__dialogs <endpoint> <target>"));
     case "dialog": {
+      if (questionWaiting()) throw new Error(QUESTION_WAITING);
       const action = args.shift();
       if (action === undefined) {
         const dialog = openDialog(loadState().targetId);
@@ -437,7 +439,6 @@ async function main(argv: string[]): Promise<void> {
       const text = args.length ? args.join(" ") : undefined;
       if (action === "dismiss" && text !== undefined) throw new Error("dismiss takes no text; use accept <text> to answer a prompt");
       return withDialog(`dialog ${action}`, async () => {
-        // The overlay cannot ask while a dialog is open, but the user can answer it on screen.
         const open = openDialog(loadState().targetId);
         const { confirm } = loadPolicy();
         if (action === "accept" && open && open.type !== "alert" && (confirm === "always" || (confirm === "risky" && hasRiskyWords(open.message)))) {

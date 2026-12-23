@@ -6,6 +6,25 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- The browser itself now asks "Allow it?", in a dialog over the tab, instead of open-eyes
+  drawing the question in the page. The page cannot draw over it, move it or answer it, and its
+  scripts stop while you decide.
+- After you allow a click, a drag or a key, open-eyes stops if the element was renamed or now
+  submits something else. Typing a password stops if the focus left its field.
+- The question shows the whole action. When it would not fit in the browser's dialog, such as an
+  upload of many files, open-eyes does nothing and says so. A long name in a script with very
+  wide letters can still need scrolling (#304).
+- While a question waits, every command that needs the page stops and says so, `eval`, `handoff`
+  and `snapshot` too. A command that was already running stops as well, instead of hanging.
+
+### Changed
+
+- The question's buttons are the browser's: OK allows, Cancel denies. Enter presses OK, so an OK
+  in the first second does not count and the question comes back.
+- The agent cannot answer the question with `open-eyes dialog`.
+
 ## [0.9.0] - 2026-12-22
 
 ### Security
