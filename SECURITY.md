@@ -36,6 +36,10 @@ signatures.
 - The checks that decide whether an action is risky read the page, so a page could fool
   them. They protect against an agent steered into an action, not against a hostile page,
   which can already press its own buttons and send its own forms.
+- The browser draws the approval question itself, over the tab, so a page cannot draw over it, move it
+  or answer it. A popup window can still sit on top of it, as on any window: read the whole question.
+  The title of that dialog and the way it looks are the browser's, and a page can open a
+  dialog that says the same; answering that one allows nothing.
 - `open-eyes eval` runs JavaScript the agent wrote, which can press buttons on the page. It
   asks for approval only with `open-eyes policy confirm always`.
 - open-eyes connects to the browser's remote debugging port on `127.0.0.1`. Anything

@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CDP } from "./cdp.ts";
-import { isAlive, socketPathFor, spaceDir } from "./state.ts";
+import { forgetDeadQuestion, QUESTION_START, questionWaiting, readQuestion } from "./question.ts";
+import { isAlive, readJson, socketPathFor, spaceDir } from "./state.ts";
 
 /**
  * A dialog (alert, confirm, prompt) stops the page until it is answered, and Chromium lets
@@ -20,14 +21,6 @@ const watcherFile = () => join(spaceDir(), "dialog-watcher.json");
 const WATCHER_READY_MS = 2000;
 
 const dialogSocketPath = () => socketPathFor(join(spaceDir(), "dialogs"));
-
-function readJson<T>(file: string): T | undefined {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
-}
 
 function watcher(): { pid: number; targetId: string } | undefined {
   const found = readJson<{ pid: number; targetId: string }>(watcherFile());
@@ -107,6 +100,7 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
   const cdp = await CDP.connect(endpoint);
   const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
   let current: Dialog | undefined;
+  let asking: number | undefined;
 
   const server = createServer((socket) => {
     socket.setEncoding("utf8");
@@ -151,14 +145,25 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
     ]);
     if (!alive) shutdown();
   }, 5000).unref();
+  setInterval(() => {
+    if (asking === undefined || isAlive(asking)) return;
+    asking = undefined;
+    forgetDeadQuestion();
+    cdp.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});
+  }, 1000).unref();
   cdp.on("Page.javascriptDialogOpening", ({ type, message, defaultPrompt }, session) => {
     if (session !== sessionId) return;
+    if (type === "confirm" && message.startsWith(QUESTION_START) && questionWaiting()) {
+      asking = readQuestion()?.pid;
+      return;
+    }
     current = { targetId, type, message, defaultPrompt };
     writeFileSync(dialogFile(), JSON.stringify(current), { mode: 0o600 });
   });
   cdp.on("Page.javascriptDialogClosed", (_, session) => {
     if (session !== sessionId) return;
     current = undefined;
+    asking = undefined;
     rmSync(dialogFile(), { force: true });
   });
 
