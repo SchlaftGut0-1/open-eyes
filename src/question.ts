@@ -117,11 +117,11 @@ export async function ask(cdp: CDP, targetId: string, action: string, timeoutMs:
   });
   const send = (method: string, params: object = {}, limitMs?: number) => Promise.race([cdp.send(method, params, sessionId, limitMs), interrupted]);
   try {
+    claim();
+    claimed = true;
     const { frameTree } = await send("Page.getFrameTree");
     const { executionContextId: contextId } = await send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: OVERLAY_WORLD });
     await send("Page.enable");
-    claim();
-    claimed = true;
     timer = setTimeout(() => {
       timedOut = true;
       cdp.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});

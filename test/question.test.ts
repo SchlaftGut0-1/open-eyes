@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -267,3 +267,119 @@ for (const [what, action, error] of [
     assert.deepEqual(await askOnce(action), { dialogs: [], outcome: error });
   });
 }
+
+type Ask = typeof import("../src/question.ts").ask;
+type Handler = (params: object, session: string) => void;
+
+/** One stubbed browser for several ask() calls: a page request sent while a dialog is open gets no answer. */
+function browser(intercept: (method: string) => Promise<never> | Promise<void> | undefined = () => undefined) {
+  process.env.XDG_STATE_HOME = root;
+  process.env.OPEN_EYES_SPACE = "";
+  mkdirSync(dir, { recursive: true });
+  rmSync(file, { force: true });
+  let open: ((accept: boolean) => void) | undefined;
+  const lost: ((error: Error) => void)[] = [];
+  const unanswered = () => new Promise<never>((_, reject) => lost.push(reject));
+  /** A command's own connection: the page requests it sent, its open sessions and its event handlers. */
+  const command = () => {
+    const handlers = new Map<string, Handler>();
+    const sent: string[] = [];
+    const sessions = { attached: 0, detached: 0 };
+    const cdp = {
+      on: (event: string, handler: Handler) => (handlers.set(event, handler), () => {}),
+      async send(method: string, params: { expression: string }, session?: string) {
+        if (method === "Target.attachToTarget") return (sessions.attached++, { sessionId: "s" });
+        if (method === "Target.detachFromTarget") return (sessions.detached++, {});
+        if (session !== "s") return {};
+        sent.push(method);
+        await intercept(method);
+        if (open) return unanswered();
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "t", loaderId: "l" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+        if (method !== "Runtime.evaluate") return {};
+        handlers.get("Page.javascriptDialogOpening")!({ type: "confirm", message: JSON.parse(params.expression.slice("confirm(".length, -1)) }, "s");
+        return new Promise((resolve) => (open = (accept) => ((open = undefined), resolve({ result: { value: accept } }))));
+      },
+    };
+    return { cdp: cdp as unknown as Parameters<Ask>[0], handlers, sent, sessions };
+  };
+  const cancel = () => open?.(false);
+  const close = () => lost.forEach((reject) => reject(new Error("connection closed")));
+  return { command, cancel, close };
+}
+
+const claimed = () => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : "no claim");
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+const outcome = (asking: Promise<string>) => {
+  const state = { said: "no answer" };
+  asking.then((answer) => (state.said = answer), (error: Error) => (state.said = error.message));
+  return state;
+};
+
+test("question.json already holds the pid when ask() sends its first request to the page", async () => {
+  const { ask } = await import("../src/question.ts");
+  let held: unknown;
+  const page = browser(() => void (held ??= claimed()));
+  const first = page.command();
+  const asking = outcome(ask(first.cdp, "t", "rest", 60_000));
+  await settle();
+  page.cancel();
+  await settle();
+  assert.equal(asking.said, "deny");
+  assert.deepEqual(held, { pid: process.pid });
+});
+
+test("a second command asking while the first prepares its question is refused at once, and the first asks", async () => {
+  const { ask, QUESTION_WAITING } = await import("../src/question.ts");
+  let answerFirstRequest: (() => void) | undefined;
+  const page = browser(() => (answerFirstRequest ? undefined : new Promise<void>((resolve) => (answerFirstRequest = resolve))));
+  const [first, second] = [page.command(), page.command()];
+  try {
+    const one = outcome(ask(first.cdp, "t", "rest", 60_000));
+    await settle();
+    const two = outcome(ask(second.cdp, "t", "rest", 60_000));
+    await settle();
+    const atOnce = { second: two.said, itsPageRequests: [...second.sent] };
+    answerFirstRequest!();
+    await settle();
+    page.cancel();
+    await settle();
+    assert.deepEqual({ ...atOnce, first: one.said }, { second: QUESTION_WAITING, itsPageRequests: [], first: "deny" });
+    assert.deepEqual(second.sessions.detached, second.sessions.attached);
+  } finally {
+    page.cancel();
+    page.close();
+    await settle();
+    rmSync(file, { force: true });
+  }
+});
+
+for (const method of ["Page.getFrameTree", "Page.createIsolatedWorld", "Page.enable"]) {
+  for (const [how, reason] of [
+    ["fails", "boom"],
+    ["meets a closed window", "the agent window was closed"],
+  ]) {
+    test(`a preparing request that ${how} (${method}) leaves no claim and no session`, async () => {
+      const { ask } = await import("../src/question.ts");
+      let handlers: Map<string, Handler>;
+      const page = browser((sent) => {
+        if (sent !== method) return undefined;
+        if (how === "fails") return Promise.reject(new Error(reason));
+        handlers.get("Target.detachedFromTarget")!({ sessionId: "s" }, "");
+        return new Promise<never>(() => {});
+      });
+      const first = page.command();
+      handlers = first.handlers;
+      await assert.rejects(ask(first.cdp, "t", "rest", 60_000), { message: `the question could not be shown to the user, so nothing was done: ${reason}` });
+      assert.equal(claimed(), "no claim");
+      assert.deepEqual(first.sessions, { attached: 1, detached: 1 });
+    });
+  }
+}
+
+test("an action too long to show leaves no claim behind", async () => {
+  mkdirSync(dir, { recursive: true });
+  rmSync(file, { force: true });
+  await askOnce(click(words(300)));
+  assert.equal(claimed(), "no claim");
+});
