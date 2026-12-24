@@ -2059,6 +2059,31 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       assert.equal(await title(), "kept");
     }));
 
+  test("a script that is already running asks once the trust is removed", () =>
+    session(`${app}/app`, async (human) => {
+      const revocable = config("revocable", "2999-01-01T00:00:00.000Z");
+      const script = join(root, "revoked.js");
+      writeFileSync(
+        script,
+        `await page.click({ name: "Plain", role: "button" });
+         await page.waitForText("trust removed");
+         await page.click({ name: "Save", role: "button" });`,
+      );
+      const running = asks(human, "deny", revocable, "run", script);
+      running.catch(() => {}); // Awaited below.
+      await until(async () => (await human.evaluate("document.title")) === "plain", "the script to start waiting");
+      await cliWith(revocable, "policy", "untrust", app);
+      await human.evaluate(`document.body.append("trust removed"), 1`);
+      await running;
+      assert.equal(received.length, 0);
+    }));
+
+  test("confirm always asks before eval, on a trusted origin too", () =>
+    session(`${app}/app`, async (human) => {
+      await asks(human, "deny", { ...trusting, OPEN_EYES_CONFIRM: "always" }, "eval", "document.title = 'ran'");
+      assert.equal(await title(), "App");
+    }));
+
   test("the banner says trusted page on a trusted page only", () =>
     session(`${app}/app`, async (human) => {
       const banner = () => human.overlay(`${OVERLAY_STATE}?.root?.textContent`) as Promise<string>;
@@ -2090,8 +2115,9 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     }
     assert.match(await cliErrorWith(fresh, "policy", "untrust", app), /was not trusted/);
 
-    writeFileSync(file, JSON.stringify({ trust: [{ origin: "https://example.com", until }] }));
-    assert.match(await cliErrorWith(fresh, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
+    const damaged = config("public-host");
+    writeFileSync(join(damaged.XDG_CONFIG_HOME, "open-eyes", "policy.json"), JSON.stringify({ trust: [{ origin: "https://example.com", until }] }));
+    assert.match(await cliErrorWith(damaged, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
   });
   });
 

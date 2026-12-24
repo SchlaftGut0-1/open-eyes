@@ -202,7 +202,7 @@ open-eyes log                                       # what the agent did
   otherwise (`30m`, `2h`). It takes `localhost`, `*.localhost`, `*.test`, `127.0.0.1`, `[::1]`
   and private IPv4 addresses, with that exact scheme and port, and only you can run it, in a
   terminal. Uploads, iframes from other origins, and forms and links that go to another origin
-  still ask. Trust skips the question, not the consequences: the app may use a production
+  still ask, and so does `eval` with `confirm always`. Trust skips the question, not the consequences: the app may use a production
   database, send real emails or charge real cards. On a local network, another machine can answer
   at that address. `policy untrust` ends it.
 - The audit log records every action, its outcome and what you allowed on screen, never

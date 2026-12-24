@@ -996,8 +996,7 @@ export class Page {
     return this.#audited("eval", `(${expression.length} characters)`, async () => {
       await this.#guard();
       await this.#announce({ label: "run JavaScript" });
-      const reach = this.#policy.trust.length ? { from: [(await this.#evaluateInOverlayWorld("self.origin")) as string], to: [] } : undefined;
-      await this.#confirm("run JavaScript in the page", false, reach);
+      await this.#confirm("run JavaScript in the page", false);
       this.#refuseWhileAsking();
       return this.#evaluateIn(expression);
     });
@@ -1402,6 +1401,7 @@ export class Page {
     // An action that opens a dialog does not finish until it is answered: report it instead.
     const watch = this.#watchForDialog();
     try {
+      this.#policy = loadPolicy();
       const running = run(entry);
       running.catch(() => {}); // If a dialog wins, the rest of the action is dropped.
       const outcome = await Promise.race([running.then((result) => ({ result })), watch.opened.then((dialog) => ({ dialog }))]);
