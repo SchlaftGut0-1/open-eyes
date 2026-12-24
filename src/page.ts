@@ -5,11 +5,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { audit, type AuditEntry } from "./audit.ts";
-import { describeDialog, openDialog, type Dialog } from "./dialogs.ts";
+import { describeDialog, markOpenedByAgent, openDialog, type Dialog } from "./dialogs.ts";
 import type { CDP } from "./cdp.ts";
 import { browserControl, overlayControl, TAKEN_BY_USER, type Control } from "./control.ts";
 import { OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
-import { blockedReason, isRiskyClick, loadPolicy, PolicyError, type Policy } from "./policy.ts";
+import { blockedReason, isRiskyClick, isTrusted, loadPolicy, PolicyError, type Policy } from "./policy.ts";
 import { ask, QUESTION_WAITING, questionWaiting, readQuestion } from "./question.ts";
 import { formatSnapshot, nodeKey, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
 import { space, spaceDir, stateDir, type Ref, type State } from "./state.ts";
@@ -20,7 +20,9 @@ export type Box = { x: number; y: number; width: number; height: number };
 
 /** An element to act on: a ref from a snapshot ("@3"), or its accessible name and role. */
 export type Target = string | { name: string; role?: string };
-type Effect = { document: string; label: string; control?: string; submits: boolean };
+/** from[0] is the origin of the action's own frame; the rest are the frames around it. */
+type Reach = { from: string[]; to: string[] };
+type Effect = { document: string; label: string; control?: string; submits: boolean; reach?: Reach };
 const describeTarget = (target: Target) =>
   typeof target === "string" ? target : `${target.role ? `${target.role} ` : ""}${JSON.stringify(target.name)}`;
 
@@ -181,6 +183,43 @@ const CLICK_SUBMITS_RISKY_FORM = `function () {
   return submits && !!button.form && (${RISKY_FORM})(button.form);
 }`;
 
+// A field named like a property of its form hides that property, so the prototypes read it.
+const REACH = `function (key) {
+  const read = (type, name, node) => Object.getOwnPropertyDescriptor(type.prototype, name).get.call(node);
+  const submits = (el) => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && ["submit", "image"].includes(el.type);
+  const action = (form, button) => (button?.hasAttribute("formaction") ? button.formAction : read(HTMLFormElement, "action", form));
+  const to = [];
+  const follow = (start) => {
+    let node = start;
+    while (node) {
+      const el = (node instanceof HTMLLabelElement && node.control) || node;
+      if (submits(el)) {
+        if (el.form) to.push(action(el.form, el));
+      } else if (el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement) {
+        if (el.hasAttribute("href")) to.push(el.href);
+      } else if (el instanceof SVGAElement) {
+        to.push(new URL(el.href.animVal, el.baseURI).href);
+      } else if (el instanceof Element && Element.prototype.matches.call(el, "iframe, frame, object, embed")) {
+        to.push("about:blank");      }
+      if (node instanceof ShadowRoot) node = node.host;
+      else node = (node instanceof Element && read(Element, "assignedSlot", node)) || read(Node, "parentNode", node);
+    }
+  };
+  if ([undefined, "Enter", "Space", " "].includes(key)) follow(this);
+  if (key === undefined) {
+    const { x, y, width, height } = this.getBoundingClientRect();
+    const point = [x + width / 2, y + height / 2];
+    let hit = this.getRootNode().elementFromPoint(...point);
+    for (let inner; (inner = hit?.shadowRoot?.elementFromPoint(...point)) && inner !== hit; ) hit = inner;
+    follow(hit);
+  }
+  const form = key === "Enter" && this instanceof Element && (this.form ?? Element.prototype.closest.call(this, "form"));
+  if (form) to.push(action(form, [...this.getRootNode().querySelectorAll("button, input")].find((el) => submits(el) && el.form === form)));
+  // A javascript: URL runs in this page; React gives one to a form whose action is a function.
+  const origins = to.map((url) => new URL(url)).map(({ protocol, origin }) => (protocol === "javascript:" ? self.origin : origin));
+  return { from: [self.origin, ...location.ancestorOrigins], to: [...new Set(origins)] };
+}`;
+
 // Whether the element is a disabled control: disabled itself or by its fieldset (:disabled),
 // or marked aria-disabled, as custom buttons are.
 const IS_DISABLED = `function () {
@@ -310,6 +349,7 @@ export class Page {
   typedSecret = false;
   /** What the user allowed during the current action, for the audit log. */
   #allowed: string[] = [];
+  #trusted: string[] = [];
   /** Tabs the agent's window opened during the current action. */
   #opened: string[] = [];
   #cdp: CDP;
@@ -529,7 +569,7 @@ export class Page {
       if (how !== "right") {
         const current = effect?.label ?? label;
         const on = control && control !== current ? ` on ${control}` : "";
-        asked = await this.#confirm(`${verb} ${current}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined);
+        asked = await this.#confirm(`${verb} ${current}${on}${submits ? ", which submits a form" : ""}`, submits || control !== undefined, effect?.reach);
       }
       return this.#withDownloads(entry, async () => {
         let network: () => Promise<boolean>;
@@ -592,8 +632,8 @@ export class Page {
         return `chose "${chosen.chosen}" in ${label}${await this.#observe(entry.url)}`;
       }
       await this.#announce({ label: `typing into ${label}`, x: box.x + 8, y: box.y + box.height / 2 });
-      const current = (await this.#effect(backendNodeId, frame))?.label ?? label;
-      await this.#confirm(`type into ${current}, a password field`, kind === "password");
+      const effect = await this.#effect(backendNodeId, frame);
+      await this.#confirm(`type into ${effect?.label ?? label}, a password field`, kind === "password", effect?.reach);
       if (kind === "password") this.typedSecret = true;
       await this.#sendIn(frame, "DOM.focus", { backendNodeId });
       const network = await this.#trackNetwork();
@@ -635,9 +675,9 @@ export class Page {
       const presses = ["Enter", "Space", " "].includes(base);
       const mode = this.#policy.confirm;
       const rule = presses ? (base === "Enter" ? ENTER_SUBMITS_RISKY_FORM : CLICK_SUBMITS_RISKY_FORM) : undefined;
-      const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule) : undefined);
+      const focus = async () => (mode === "always" || (mode === "risky" && rule) ? this.#focused(rule, base) : undefined);
       const before = await focus();
-      const asked = await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined);
+      const asked = await this.#confirm(`press ${key}${before?.on ?? ""}`, before?.on !== undefined, before?.reach);
       return this.#withDownloads(entry, async () => {
         const network = await this.#trackNetwork();
         const now = await focus().catch(unlessRefused(null));
@@ -723,7 +763,7 @@ export class Page {
       const risky = lifted?.submits === true || lifted?.control !== undefined || landed?.control !== undefined;
       const action = { label: `drag ${source.label} to ${target.label}`, ...a, busy: true };
       await this.#announce(action);
-      const asked = await this.#confirm(`drag ${lifted?.label ?? source.label} to ${landed?.label ?? target.label}`, risky);
+      const asked = await this.#confirm(`drag ${lifted?.label ?? source.label} to ${landed?.label ?? target.label}`, risky, lifted?.reach, landed?.reach);
       let network: () => Promise<boolean>;
       let dragged: unknown;
       const stop = this.#cdp.on("Input.dragIntercepted", ({ data }, session) => {
@@ -956,7 +996,8 @@ export class Page {
     return this.#audited("eval", `(${expression.length} characters)`, async () => {
       await this.#guard();
       await this.#announce({ label: "run JavaScript" });
-      await this.#confirm("run JavaScript in the page", false);
+      const reach = this.#policy.trust.length ? { from: [(await this.#evaluateInOverlayWorld("self.origin")) as string], to: [] } : undefined;
+      await this.#confirm("run JavaScript in the page", false, reach);
       this.#refuseWhileAsking();
       return this.#evaluateIn(expression);
     });
@@ -1355,6 +1396,7 @@ export class Page {
     this.#refuseIfDialog();
     const entry: AuditEntry = { action, target, outcome: "ok" };
     this.#allowed = [];
+    this.#trusted = [];
     entry.url = await this.url().catch(unlessRefused(undefined));
     this.#opened = [];
     // An action that opens a dialog does not finish until it is answered: report it instead.
@@ -1367,6 +1409,7 @@ export class Page {
         const { result } = outcome;
         return typeof result === "string" ? (`${result}${await this.#followOpenedTab()}` as T) : result;
       }
+      await markOpenedByAgent(outcome.dialog);
       entry.detail = `the page opened a ${outcome.dialog.type}`;
       return `${action} ${entry.target}: ${describeDialog(outcome.dialog)}` as T;
     } catch (error) {
@@ -1376,6 +1419,7 @@ export class Page {
     } finally {
       watch.stop();
       if (this.#allowed.length) entry.allowed = this.#allowed;
+      if (this.#trusted.length) entry.trusted = this.#trusted;
       audit(entry);
     }
   }
@@ -1403,7 +1447,7 @@ export class Page {
     const { nodes } = await this.#sendIn<{ nodes: AXNode[] }>(frame, "Accessibility.getPartialAXTree", { backendNodeId, fetchRelatives: true });
     const labelOf = (node?: AXNode) => `${node?.role?.value} "${node?.name?.value ?? ""}"`;
     let node = nodes.find((n) => n.backendDOMNodeId === backendNodeId);
-    const effect: Effect = { document: frameTree.frame.loaderId, label: labelOf(node), submits };
+    const effect: Effect = { document: frameTree.frame.loaderId, label: labelOf(node), submits, reach: await this.#reach(backendNodeId, frame) };
     // A click on an icon or text presses the button or link around it.
     while (node && !isRiskyClick(labelOf(node))) {
       const { parentId } = node;
@@ -1413,7 +1457,20 @@ export class Page {
     return effect;
   }
 
-  async #focused(submitsRiskyForm?: string): Promise<{ node: string; label: string; submits: boolean; on?: string } | undefined> {
+  async #reach(backendNodeId: number, frame?: string, key?: string): Promise<Reach | undefined> {
+    if (!this.#policy.trust.length) return undefined;
+    const place = await this.#placeOf(backendNodeId, frame);
+    if (!place) return undefined;
+    const { result, exceptionDetails } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
+      objectId: place.objectId,
+      functionDeclaration: REACH,
+      arguments: [{ value: key }],
+      returnByValue: true,
+    });
+    return exceptionDetails ? undefined : result.value;
+  }
+
+  async #focused(submitsRiskyForm?: string, key?: string): Promise<{ node: string; label: string; submits: boolean; reach?: Reach; on?: string } | undefined> {
     const { nodes } = await this.#send<{ nodes: AXNode[] }>("Accessibility.getFullAXTree");
     let found: { node: AXNode; frame?: string } | undefined;
     const reached = new Set<string | undefined>([undefined]);
@@ -1434,7 +1491,7 @@ export class Page {
     const label = `${node.role?.value} "${node.name?.value ?? ""}"`;
     const backendNodeId = node.backendDOMNodeId!;
     const submits = submitsRiskyForm !== undefined && (await this.#callOn(backendNodeId, frame, submitsRiskyForm)) === true;
-    const focused = { node: nodeKey(frame, backendNodeId), label, submits };
+    const focused = { node: nodeKey(frame, backendNodeId), label, submits, reach: await this.#reach(backendNodeId, frame, key) };
     if (submitsRiskyForm && isRiskyClick(label)) return { ...focused, on: ` on ${label}` };
     if (submits) return { ...focused, on: ` on ${label}, which submits a form` };
     return focused;
@@ -1448,15 +1505,21 @@ export class Page {
     return result.value === true;
   }
 
-  /** Waits for the user to allow a risky action on screen; throws if they deny it. */
-  async #confirm(action: string, risky: boolean): Promise<boolean> {
+  /** Waits for the user to allow a risky action on screen; throws if they deny it. True: check the target again before acting. */
+  async #confirm(action: string, risky: boolean, ...reaches: (Reach | undefined)[]): Promise<boolean> {
     const mode = this.#policy.confirm;
     if (mode === "never" || (mode === "risky" && !risky)) return false;
+    const trusted = (reach?: Reach) => reach?.from.every((origin) => isTrusted(this.#policy, origin)) && reach.to.every((origin) => origin === reach.from[0]);
     const asked = await this.#loaderId();
     const samePage = async () => {
       if ((await this.#control.owner()) === "user") throw new Error(USER_IN_CONTROL);
       if ((await this.#loaderId()) !== asked) throw new Error(`the page changed before the user answered "${action}"; run "open-eyes snapshot" again`);
     };
+    if (reaches.length && reaches.every(trusted)) {
+      await samePage();
+      this.#trusted.push(action);
+      return true;
+    }
     await this.#overlay({ type: "idle" });
     await samePage();
     const answer = await ask(this.#cdp, this.#state.targetId!, action, CONFIRM_TIMEOUT_MS);
@@ -1471,7 +1534,8 @@ export class Page {
   /** Updates the overlay and returns who is in control; never fails over drawing. */
   async #overlay(cmd: OverlayCommand, owner?: Owner): Promise<Owner> {
     const remembered = this.#browserDecides ? (owner ?? null) : this.#state.owner;
-    const drawn = ((await this.#evaluateInOverlayWorld(overlayExpression(cmd, remembered, space(), !this.#browserDecides)).catch(unlessRefused(null))) as Owner) ?? null;
+    const trust = this.#policy.trust.filter(({ origin }) => isTrusted(this.#policy, origin));
+    const drawn = ((await this.#evaluateInOverlayWorld(overlayExpression(cmd, remembered, space(), !this.#browserDecides, trust)).catch(unlessRefused(null))) as Owner) ?? null;
     if (drawn && !this.#browserDecides) this.#state.owner = drawn;
     return drawn;
   }
@@ -1594,7 +1658,7 @@ export class Page {
         .then(({ object }) => object.objectId as string, unlessRefused(undefined)); // That frame is gone.
       if (!objectId) continue;
       // Chromium resolves a node in the world of any frame of the session, not only its own.
-      const functionDeclaration = "function () { return this.ownerDocument === document; }";
+      const functionDeclaration = "function () { return (this.ownerDocument ?? this) === document; }";
       const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true });
       if (result.value === true) return { objectId, path };
     }

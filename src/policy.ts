@@ -11,6 +11,8 @@ import { writeWhole } from "./state.ts";
 export type ConfirmMode = "risky" | "always" | "never";
 export const CONFIRM_MODES: ConfirmMode[] = ["risky", "always", "never"];
 
+export type Trust = { origin: string; until: string };
+
 export type Policy = {
   /** When not empty, only these sites (and their subdomains) are allowed. */
   allow: string[];
@@ -18,6 +20,7 @@ export type Policy = {
   block: string[];
   /** Which actions wait for the user's on-screen approval. */
   confirm: ConfirmMode;
+  trust: Trust[];
 };
 
 export const policyFile = join(
@@ -44,6 +47,30 @@ export function normalizeSite(input: string): string {
   return host;
 }
 
+const DEV_HOST = /^(([\w-]+\.)*localhost|([\w-]+\.)+test|127\.0\.0\.1|\[::1\]|10(\.\d+){3}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|192\.168(\.\d+){2})$/;
+
+export function trustedOrigin(input: string): string {
+  const url = URL.parse(input);
+  if (!url || !/^https?:$/.test(url.protocol)) throw new Error(`"${input}" is not a full address like http://localhost:3000`);
+  if (!DEV_HOST.test(url.hostname)) {
+    throw new Error(`"${input}" is not a development address; only localhost, *.localhost, *.test, 127.0.0.1, [::1] and private IPv4 addresses (10.x, 172.16-31.x, 192.168.x) can be trusted`);
+  }
+  return url.origin;
+}
+
+function parseTrust(value: unknown): Trust[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('"trust" is not a list of origins');
+  return value.map((entry: Partial<Trust> | null) => {
+    if (typeof entry?.origin !== "string") throw new Error('"trust" has an entry without an origin');
+    const { origin, until } = entry;
+    if (typeof until !== "string" || !/^\d{4}-\d\d-\d\d/.test(until) || Number.isNaN(Date.parse(until))) {
+      throw new Error(`"trust" has no valid "until" date for ${origin}`);
+    }
+    return { origin: trustedOrigin(origin), until };
+  });
+}
+
 export function parsePolicy(raw: unknown): Policy {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("it is not a JSON object");
   const saved = raw as Record<string, unknown>;
@@ -58,6 +85,7 @@ export function parsePolicy(raw: unknown): Policy {
     allow: sites("allow"),
     block: sites("block"),
     confirm,
+    trust: parseTrust(saved.trust),
   };
 }
 
@@ -101,6 +129,10 @@ export function blockedReason(policy: Policy, url: string): string | undefined {
     return `${host ?? `this ${parsed.protocol} page`} is not in your open-eyes allow list`;
   }
   return undefined;
+}
+
+export function isTrusted(policy: Policy, origin: string | undefined, now = Date.now()): boolean {
+  return origin !== undefined && policy.trust.some((entry) => entry.origin === origin && now < Date.parse(entry.until)) && !blockedReason(policy, origin);
 }
 
 // Buttons whose effect is hard to undo: spending money, sending, deleting, publishing.

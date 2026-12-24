@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { isAlive, readJson, socketPathFor, spaceDir } from "./state.ts";
  * connection, so a watcher process keeps one open to the agent window: it records the open
  * dialog in `dialogFile` and answers it when `open-eyes dialog` asks.
  */
-export type Dialog = { targetId: string; type: string; message: string; defaultPrompt?: string };
+export type Dialog = { targetId: string; type: string; message: string; defaultPrompt?: string; origin?: string; id?: string; openedByAgent?: boolean };
 
 // Each space has its own window, so its own watcher.
 const dialogFile = () => join(spaceDir(), "dialog.json");
@@ -69,10 +70,9 @@ export async function ensureWatcher(endpoint: string, targetId: string): Promise
   while (Date.now() < deadline && watcher()?.targetId !== targetId) await sleep(50);
 }
 
-/** Answers the open dialog through its watcher. */
-export function answerDialog(accept: boolean, text?: string): Promise<Dialog> {
-  const dialog = openDialog();
-  if (!dialog) return Promise.reject(new Error("no dialog is open"));
+type WatcherRequest = { id?: string; accept?: boolean; text?: string; openedByAgent?: true };
+
+function tellWatcher(request: WatcherRequest): Promise<void> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(dialogSocketPath());
     socket.setEncoding("utf8");
@@ -86,13 +86,24 @@ export function answerDialog(accept: boolean, text?: string): Promise<Dialog> {
         error = "the dialog watcher gave no answer";
       }
       if (error) reject(new Error(error));
-      else resolve(dialog);
+      else resolve();
     });
     socket.on("error", () => reject(new Error("the dialog watcher is not answering; ask the user to answer the dialog")));
-    // Accepting a prompt without text keeps what the page suggested, as pressing OK does.
-    const promptText = dialog.type === "prompt" && accept ? (text ?? dialog.defaultPrompt ?? "") : undefined;
-    socket.write(`${JSON.stringify({ accept, text: promptText })}\n`);
+    socket.write(`${JSON.stringify(request)}\n`);
   });
+}
+
+/** Answers `dialog` through its watcher, if it is still the open one. */
+export async function answerDialog(dialog: Dialog | undefined, accept: boolean, text?: string): Promise<Dialog> {
+  if (!dialog) throw new Error("no dialog is open");
+  // Accepting a prompt without text keeps what the page suggested, as pressing OK does.
+  const promptText = dialog.type === "prompt" && accept ? (text ?? dialog.defaultPrompt ?? "") : undefined;
+  await tellWatcher({ id: dialog.id, accept, text: promptText });
+  return dialog;
+}
+
+export async function markOpenedByAgent({ id }: Dialog): Promise<void> {
+  if (id) await tellWatcher({ id, openedByAgent: true }).catch(() => {});
 }
 
 /** The watcher process: `open-eyes __dialogs <endpoint> <targetId>`. */
@@ -111,9 +122,13 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
       if (!request.endsWith("\n")) return;
       let error: string | undefined;
       try {
-        const { accept, text } = JSON.parse(request) as { accept: boolean; text?: string };
+        const { id, accept, text, openedByAgent } = JSON.parse(request) as WatcherRequest;
         if (!current) throw new Error("no dialog is open");
-        await cdp.send("Page.handleJavaScriptDialog", { accept, ...(text !== undefined && { promptText: text }) }, sessionId);
+        if (current.id !== id) throw new Error("that dialog is no longer open");
+        if (openedByAgent) {
+          current.openedByAgent = true;
+          writeFileSync(dialogFile(), JSON.stringify(current), { mode: 0o600 });
+        } else await cdp.send("Page.handleJavaScriptDialog", { accept, ...(text !== undefined && { promptText: text }) }, sessionId);
       } catch (e) {
         error = (e as Error).message;
       }
@@ -151,13 +166,13 @@ export async function runWatcher(endpoint: string, targetId: string): Promise<vo
     forgetDeadQuestion();
     cdp.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).catch(() => {});
   }, 1000).unref();
-  cdp.on("Page.javascriptDialogOpening", ({ type, message, defaultPrompt }, session) => {
+  cdp.on("Page.javascriptDialogOpening", ({ type, message, defaultPrompt, url, frameId }, session) => {
     if (session !== sessionId) return;
     if (type === "confirm" && message.startsWith(QUESTION_START) && questionWaiting()) {
       asking = readQuestion()?.pid;
       return;
     }
-    current = { targetId, type, message, defaultPrompt };
+    current = { targetId, type, message, defaultPrompt, origin: frameId === targetId ? URL.parse(url)?.origin : undefined, id: randomUUID() };
     writeFileSync(dialogFile(), JSON.stringify(current), { mode: 0o600 });
   });
   cdp.on("Page.javascriptDialogClosed", (_, session) => {

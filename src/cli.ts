@@ -26,7 +26,7 @@ import { QUESTION_WAITING, questionWaiting } from "./question.ts";
 import { formatSize, installedNavigator, installNavigator, MANIFEST, modelsDir, navigatorStatus, serverFor, startNavigator } from "./models.ts";
 import { modelEndpoint, navigate, NO_MODEL } from "./navigator.ts";
 import { toUrl, USER_IN_CONTROL, type Page } from "./page.ts";
-import { CONFIRM_MODES, hasRiskyWords, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, type ConfirmMode } from "./policy.ts";
+import { CONFIRM_MODES, hasRiskyWords, isTrusted, loadPolicy, normalizeSite, PolicyError, policyFile, savePolicy, trustedOrigin, type ConfirmMode } from "./policy.ts";
 import { runScript } from "./run.ts";
 import { formatUsage, readUsage, recordUsage, resetUsage, usageSummary } from "./usage.ts";
 import { forgetSpace, loadState, profileDir, saveState, socketPath, space, spaces, windowSavedAt, type State } from "./state.ts";
@@ -137,7 +137,12 @@ Safety
   policy remove <site...>  Remove sites from both lists
   policy confirm <mode>  Ask before risky actions (risky, default), every action
                          (always) or never (never)
-  policy reset           Back to defaults: every site allowed, confirm risky
+  policy trust <origin> [--for <time>]
+                         Do not ask on your own app in development, such as
+                         http://localhost:3000, for 8h or a time like 30m or 2h (asks
+                         first, in a terminal; uploads and other sites still ask)
+  policy untrust <origin>  Ask on it again
+  policy reset           Back to defaults: every site allowed, confirm risky, no trust
   log [--limit <n>]      Show the last actions the agent took (default 20)
 
 Token usage
@@ -228,6 +233,13 @@ async function withPage(label: string, action: (page: Page) => Promise<unknown>)
     connection?.cdp.close();
     saveState(state); // Also when connecting failed: it may have learned the daemon is gone.
   }
+}
+
+async function agrees(question: string): Promise<boolean> {
+  const prompt = createInterface({ input: process.stdin, output: process.stderr });
+  const answer = await prompt.question(`${question} [y/N] `);
+  prompt.close();
+  return /^y(es)?$/i.test(answer.trim());
 }
 
 async function userInControl(state: State): Promise<boolean> {
@@ -366,17 +378,35 @@ async function main(argv: string[]): Promise<void> {
         const mode = sites[0] as ConfirmMode;
         if (!CONFIRM_MODES.includes(mode)) throw new Error(`usage: open-eyes policy confirm <${CONFIRM_MODES.join("|")}>`);
         policy.confirm = mode;
+      } else if (action === "trust") {
+        const time = takeOption(sites, "--for") ?? "8h";
+        const origin = trustedOrigin(need(sites[0], "policy trust <origin> [--for 2h]"));
+        if (sites.length > 1) throw new Error("usage: open-eyes policy trust <origin> [--for 2h]");
+        const [, amount, unit] = /^([1-9]\d{0,5})([mh])$/.exec(time) ?? [];
+        if (!amount) throw new Error("--for needs a whole number above 0 with m or h, like 30m or 2h");
+        if (!process.stdin.isTTY) throw new Error(`only the user can trust an app: run "open-eyes policy trust ${origin}" yourself in a terminal`);
+        console.error("Trust skips the question, not the consequences: a local app can use a production database, send real emails or charge real cards.");
+        if (!(await agrees(`Let agents act on ${origin} without asking you for ${time}?`))) return print("nothing trusted");
+        Object.assign(policy, loadPolicy());        const until = new Date(Date.now() + Number(amount) * (unit === "h" ? 3_600_000 : 60_000)).toISOString();
+        policy.trust = [...policy.trust.filter((entry) => entry.origin !== origin), { origin, until }];
+      } else if (action === "untrust") {
+        const origin = trustedOrigin(need(sites[0], "policy untrust <origin>"));
+        const kept = policy.trust.filter((entry) => entry.origin !== origin);
+        if (kept.length === policy.trust.length) throw new Error(`${origin} was not trusted`);
+        policy.trust = kept;
       } else if (action === "reset") {
-        Object.assign(policy, { allow: [], block: [], confirm: "risky" });
+        Object.assign(policy, { allow: [], block: [], confirm: "risky", trust: [] });
       } else if (action !== undefined) {
         throw new Error(`unknown policy action "${action}"; see "open-eyes help"`);
       }
       if (action !== undefined) savePolicy(policy);
+      const trusted = policy.trust.filter(({ origin }) => isTrusted(policy, origin));
       return print(
         [
           `allowed sites: ${policy.allow.length ? policy.allow.join(", ") : "all"}`,
           `blocked sites: ${policy.block.length ? policy.block.join(", ") : "none"}`,
           `ask before: ${{ risky: "risky actions", always: "every action", never: "nothing" }[policy.confirm]}`,
+          `trusted apps: ${trusted.length ? trusted.map(({ origin, until }) => `${origin} until ${new Date(until).toLocaleString()}`).join(", ") : "none"}`,
           `file: ${policyFile}`,
         ].join("\n"),
       );
@@ -439,15 +469,19 @@ async function main(argv: string[]): Promise<void> {
       const text = args.length ? args.join(" ") : undefined;
       if (action === "dismiss" && text !== undefined) throw new Error("dismiss takes no text; use accept <text> to answer a prompt");
       return withDialog(`dialog ${action}`, async () => {
-        const open = openDialog(loadState().targetId);
-        const { confirm } = loadPolicy();
-        if (action === "accept" && open && open.type !== "alert" && (confirm === "always" || (confirm === "risky" && hasRiskyWords(open.message)))) {
+        const { targetId, owner } = loadState();
+        const open = openDialog(targetId);
+        const policy = loadPolicy();
+        const { confirm } = policy;
+        const risky = action === "accept" && open && open.type !== "alert" && (confirm === "always" || (confirm === "risky" && hasRiskyWords(open.message)));
+        const trusted = risky && open.openedByAgent && owner !== "user" && isTrusted(policy, open.origin);
+        if (risky && !trusted) {
           const reason = `the ${open.type} ${JSON.stringify(open.message)} needs the user's own answer: ask them to answer it in the agent window, then take a new snapshot`;
           audit({ action: "dialog", target: `accept ${open.type} ${JSON.stringify(open.message)}`, outcome: "denied", detail: reason });
           throw new PolicyError("denied", reason);
         }
-        const dialog = await answerDialog(action === "accept", text);
-        audit({ action: "dialog", target: `${action} ${dialog.type} ${JSON.stringify(dialog.message)}`, outcome: "ok" });
+        const dialog = await answerDialog(open, action === "accept", text);
+        audit({ action: "dialog", target: `${action} ${dialog.type} ${JSON.stringify(dialog.message)}`, outcome: "ok", ...(trusted && { trusted: [`accept the ${dialog.type}`] }) });
         const verb = action === "dismiss" ? "dismissed" : dialog.type === "alert" ? "closed" : "accepted";
         const typed = text !== undefined && dialog.type === "prompt" ? ` with ${JSON.stringify(text)}` : "";
         return `${verb} the ${dialog.type} ${JSON.stringify(dialog.message)}${typed}; run "open-eyes snapshot" to see the page`;
@@ -580,10 +614,7 @@ async function main(argv: string[]): Promise<void> {
       if (!takeFlag(args, "--yes")) {
         // An agent cannot answer this; only the user should agree to a download this big.
         if (!process.stdin.isTTY) throw new Error('run "open-eyes model install --yes" yourself to confirm the download');
-        const prompt = createInterface({ input: process.stdin, output: process.stderr });
-        const answer = await prompt.question("Download? [y/N] ");
-        prompt.close();
-        if (!/^y(es)?$/i.test(answer.trim())) return print("nothing downloaded");
+        if (!(await agrees("Download?"))) return print("nothing downloaded");
       }
       let shown = "";
       const installed = await installNavigator(MANIFEST, modelsDir, (what, done, total) => {
