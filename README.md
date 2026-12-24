@@ -187,6 +187,7 @@ for that. open-eyes limits the damage:
 open-eyes policy allow github.com docs.python.org   # only these sites (and subdomains)
 open-eyes policy block mybank.com                   # never these, even if allowed
 open-eyes policy confirm risky                      # default: ask before risky actions
+open-eyes policy trust http://localhost:3000        # your app in development: do not ask on it
 open-eyes log                                       # what the agent did
 ```
 
@@ -197,6 +198,13 @@ open-eyes log                                       # what the agent did
   answer it, draw over it or change it. OK is the default button, so Enter allows too; an OK in the
   first second is asked again. `confirm always` asks for every action; `confirm never` turns
   questions off (for unattended runs).
+- `policy trust` stops the questions on one app in development, for 8 hours unless `--for` says
+  otherwise (`30m`, `2h`). It takes `localhost`, `*.localhost`, `*.test`, `127.0.0.1`, `[::1]`
+  and private IPv4 addresses, with that exact scheme and port, and only you can run it, in a
+  terminal. Uploads, iframes from other origins, and forms and links that go to another origin
+  still ask, and so does `eval` with `confirm always`. Trust skips the question, not the consequences: the app may use a production
+  database, send real emails or charge real cards. On a local network, another machine can answer
+  at that address. `policy untrust` ends it.
 - The audit log records every action, its outcome and what you allowed on screen, never
   the text typed into fields, and keeps only the origin and path of URLs: query strings
   and fragments often hold what you typed or secrets such as tokens and codes.
@@ -230,7 +238,7 @@ agent that is itself compromised: it has a shell and could edit the policy file.
 | `trace start <goal>` / `stop` / `show` / `delete` / `export` | Record sessions on this computer as training examples for the local model (opt-in) |
 | `handoff <message>` | Ask the user to take over, wait until they hand control back |
 | `wait` | Wait until the user hands back control they took |
-| `policy [allow\|block\|remove\|confirm\|reset]` | Show or change which sites are allowed and what needs approval |
+| `policy [allow\|block\|remove\|confirm\|trust\|untrust\|reset]` | Show or change which sites are allowed and what needs approval |
 | `log` | Show the last actions the agent took |
 | `usage [show\|hide\|reset]` | Tokens each command cost the agent; `show` puts a live counter in the agent window |
 | `close` | Close the agent window |

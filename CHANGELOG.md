@@ -6,6 +6,14 @@ All notable changes to open-eyes are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `open-eyes policy trust <origin> [--for 2h]` stops the questions on your own app in development
+  (`localhost`, `*.localhost`, `*.test`, `127.0.0.1`, `[::1]` or a private IPv4 address), for 8
+  hours by default. Only you can run it, in a terminal. Uploads, other origins, and forms and
+  links that go to another origin still ask. `policy untrust` ends it, and the banner and
+  `open-eyes log` show it (#287).
+
 ## [0.10.0] - 2026-12-23
 
 ### Security

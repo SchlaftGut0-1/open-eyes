@@ -1751,6 +1751,376 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
     }
   });
 
+  describe("trust for an app in development", () => {
+  const received: string[] = [];
+  const serve = (pages: () => Record<string, string>) =>
+    createServer((request, response) => {
+      const path = request.url!.split("?")[0];
+      if (path === "/sent") received.push(`${request.method} ${request.headers.host}`);
+      response.setHeader("content-type", "text/html");
+      response.end(path === "/sent" ? "<title>Sent</title>" : (pages()[path] ?? ""));
+    });
+  let app = "";
+  let other = "";
+  let sibling = "";
+  const server = serve(() => ({
+    "/app": `<title>App</title>
+      <form method="post" action="/sent"><input aria-label="Q"><button id="save">Save</button></form>
+      <form method="post" action="/sent"><input type="password" aria-label="Secret"></form>
+      <button draggable="true" ondragstart="event.dataTransfer.setData('text', 'x')">Delete</button>
+      <button ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.title = 'dropped'">Bin</button>
+      <button onclick="document.title = confirm('Delete it?') ? 'deleted' : 'kept'">Open</button>
+      <button type="button" onclick="document.title = 'plain'">Plain</button>`,
+    "/react": `<title>React</title>
+      <form action="javascript:throw new Error('x')"><input aria-label="Title"><button>Keep draft</button></form>
+      <form><input aria-label="Note"><button formaction="javascript:throw new Error('x')">Keep note</button></form>
+      <script>window.submits = []; addEventListener("submit", (e) => { e.preventDefault(); submits.push(e.submitter.textContent); });</script>`,
+    "/cross": `<title>Cross</title>
+      <form method="post" action="${other}/sent"><input aria-label="Out"><button>Go out</button></form>
+      <form method="post" action="/sent"><input aria-label="Alt"><button formaction="${other}/sent">Elsewhere</button></form>
+      <form method="post" action="${other}/sent"><input type="hidden" name="action" value="x"><input aria-label="Named"><button>Named go</button></form>
+      <a href="${other}/sent">Delete account</a>
+      <iframe src="${sibling}/framed"></iframe>
+      <iframe sandbox="allow-scripts allow-forms" src="/boxed"></iframe>
+      <input type="file" aria-label="Resume">`,
+    "/framed": `<form method="post" action="/sent"><button>Framed</button></form>`,
+    "/boxed": `<form method="post" action="/sent"><button>Boxed</button></form>`,
+    "/inner": `<form method="post" action="/sent"><input aria-label="Inside"><button>Inner save</button></form>`,
+    "/confirms": `<title>Confirms</title><button onclick="document.title = confirm('Delete it?') ? 'deleted' : 'kept'">Open</button>
+      <iframe src="/confirmer"></iframe>`,
+    "/confirmer": `<button onclick="top.document.title = confirm('Delete it?') ? 'deleted' : 'kept'">Frame open</button>`,
+    "/outer": `<title>Outer</title><iframe src="${app}/inner" width="500" height="200"></iframe>`,
+  }));
+  const second = serve(() => ({ "/framed": `<form method="post" action="/sent"><button>Framed</button></form>` }));
+
+  const config = (name: string, until?: string) => {
+    const XDG_CONFIG_HOME = join(root, name);
+    mkdirSync(join(XDG_CONFIG_HOME, "open-eyes"), { recursive: true });
+    if (until) writeFileSync(join(XDG_CONFIG_HOME, "open-eyes", "policy.json"), JSON.stringify({ trust: [{ origin: app, until }] }));
+    return { XDG_CONFIG_HOME, OPEN_EYES_CONFIRM: "risky" };
+  };
+  let trusting: Record<string, string>;
+  let wary: Record<string, string>;
+
+  before(async () => {
+    for (const s of [server, second]) await new Promise<void>((resolve) => s.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    app = `http://localhost:${port}`;
+    other = `http://127.0.0.1:${port}`;
+    sibling = `http://localhost:${(second.address() as AddressInfo).port}`;
+    trusting = config("trusting", "2999-01-01T00:00:00.000Z");
+    wary = config("wary");
+  });
+  after(() => {
+    for (const s of [server, second]) {
+      s.close();
+      s.closeAllConnections();
+    }
+  });
+
+  type Human = Awaited<ReturnType<typeof humanAt>>;
+  const session = async (url: string, body: (human: Human) => Promise<void>) => {
+    received.length = 0;
+    await cli("open", url);
+    const human = await humanAt();
+    try {
+      await body(human);
+    } finally {
+      human.close();
+    }
+  };
+  const start = async (human: Human, extra: Record<string, string>, args: string[]) => {
+    const running = execFileAsync(process.execPath, [CLI, ...args], { env: { ...env, ...extra }, timeout: 20_000 }).then(
+      ({ stdout }) => `ran: ${stdout.trim()}`,
+      (error: { stderr: string }) => `failed: ${error.stderr.trim()}`,
+    );
+    const question = human.question().catch(() => new Promise<string>(() => {}));
+    return { running, first: await Promise.race([question.then((q) => ({ q, out: "" })), running.then((out) => ({ q: "", out }))]) };
+  };
+  const quiet = async (human: Human, extra: Record<string, string>, ...args: string[]) => {
+    const { running, first } = await start(human, extra, args);
+    if (first.q) {
+      await human.answer(false);
+      await running;
+      assert.fail(`open-eyes ${args.join(" ")} asked: ${first.q}`);
+    }
+    assert.match(first.out, /^ran: /);
+    return first.out;
+  };
+  const asks = async (human: Human, choice: "allow" | "deny", extra: Record<string, string>, ...args: string[]) => {
+    const { running, first } = await start(human, extra, args);
+    assert.ok(first.q, `open-eyes ${args.join(" ")} asked nothing: ${first.out}`);
+    await human.click(choice);
+    const out = await running;
+    assert.match(out, choice === "allow" ? /^ran: / : /the user denied/);
+    return out;
+  };
+  const ref = async (entry: string) => refOf(await cli("snapshot", "--full"), entry);
+  const title = () => cli("eval", "document.title");
+  const sent = (count: number) => until(async () => received.length === count, `${count} request(s), got ${received}`);
+  const lastLog = () => cli("log", "--limit", "1");
+
+  test("on a trusted origin, risky actions do not ask, happen, and the log says trust allowed them", () =>
+    session(`${app}/app`, async (human) => {
+      await quiet(human, trusting, "click", await ref("button Save"));
+      await sent(1);
+      assert.match(await lastLog(), /OK +click +button "Save".*\(allowed by trust, without asking the user: click button "Save"/);
+      assert.doesNotMatch(await lastLog(), /the user allowed/);
+
+      await cli("open", `${app}/app`);
+      await cli("fill", await ref("textbox Q"), "x");
+      await quiet(human, trusting, "press", "Enter");
+      await sent(2);
+      assert.match(await lastLog(), /press.*allowed by trust/);
+
+      await cli("open", `${app}/app`);
+      await quiet(human, trusting, "drag", await ref("button Delete"), await ref("button Bin"));
+      assert.match(await lastLog(), /drag.*allowed by trust/);
+      assert.equal(await title(), "dropped");
+
+      await quiet(human, trusting, "fill", await ref("textbox Secret"), "hunter2-trusted");
+      assert.match(await lastLog(), /fill.*allowed by trust/);
+      assert.equal(await cli("eval", "document.querySelector('[type=password]').value"), "hunter2-trusted");
+      assert.doesNotMatch(await cli("log", "--limit", "20"), /hunter2-trusted/);
+
+      await cli("click", await ref("button Open"));
+      await quiet(human, trusting, "dialog", "accept");
+      assert.match(await lastLog(), /dialog.*allowed by trust/);
+      assert.equal(await title(), "deleted");
+    }));
+
+  test("the same page without trust asks or refuses each of them, and the log never says trust", () =>
+    session(`${app}/app`, async (human) => {
+      await asks(human, "deny", wary, "click", await ref("button Save"));
+      await cli("fill", await ref("textbox Q"), "x");
+      await asks(human, "deny", wary, "press", "Enter");
+      await asks(human, "deny", wary, "drag", await ref("button Delete"), await ref("button Bin"));
+      await asks(human, "deny", wary, "fill", await ref("textbox Secret"), "hunter2-wary");
+      await cli("click", await ref("button Open"));
+      assert.match(await cliErrorWith(wary, "dialog", "accept"), /needs the user's own answer/);
+      await cli("dialog", "dismiss");
+      assert.equal(await title(), "kept");
+      assert.equal(received.length, 0);
+      await asks(human, "allow", wary, "click", await ref("button Save"));
+      await sent(1);
+      assert.match(await lastLog(), /the user allowed: click button "Save"/);
+      assert.doesNotMatch(await lastLog(), /trust/);
+    }));
+
+  test("forms as React 19 renders them do not ask on a trusted origin, by click or Enter", () =>
+    session(`${app}/react`, async (human) => {
+      await asks(human, "deny", wary, "click", await ref("button Keep draft"));
+      for (const [field, button] of [["textbox Title", "button Keep draft"], ["textbox Note", "button Keep note"]]) {
+        await quiet(human, trusting, "click", await ref(button));
+        await cli("fill", await ref(field), "x");
+        await quiet(human, trusting, "press", "Enter");
+      }
+      assert.equal(await cli("eval", "submits.join()"), "Keep draft,Keep draft,Keep note,Keep note");
+    }));
+
+  test("from a trusted page, what goes to another origin still asks", () =>
+    session(`${app}/cross`, async (human) => {
+      for (const [field, button] of [["textbox Out", "button Go out"], ["textbox Alt", "button Elsewhere"], ["textbox Named", "button Named go"]]) {
+        await asks(human, "deny", trusting, "click", await ref(button));
+        await cli("fill", await ref(field), "x");
+        await asks(human, "deny", trusting, "press", "Enter");
+      }
+      await asks(human, "deny", trusting, "click", await ref("link Delete account"));
+      assert.equal(received.length, 0, "nothing was sent after Cancel");
+      await asks(human, "allow", trusting, "click", await ref("button Go out"));
+      await sent(1);
+      assert.equal(received[0], `POST ${new URL(other).host}`);
+      assert.doesNotMatch(await lastLog(), /trust/);
+    }));
+
+  test("on a trusted page, another port's iframe, a sandboxed iframe and an upload still ask", () =>
+    session(`${app}/cross`, async (human) => {
+      await asks(human, "deny", trusting, "click", await ref("button Framed"));
+      await asks(human, "deny", trusting, "click", await ref("button Boxed"));
+      const file = join(root, "trusted-upload.txt");
+      writeFileSync(file, "x");
+      await asks(human, "deny", trusting, "upload", await ref("textbox Resume").catch(() => ref("button Resume")), file);
+      assert.equal(received.length, 0);
+    }));
+
+  test("a trusted page inside an iframe of an untrusted page still asks", () =>
+    session(`${other}/outer`, async (human) => {
+      await asks(human, "deny", trusting, "click", await ref("button Inner save"));
+      await cli("fill", await ref("textbox Inside"), "x");
+      await asks(human, "deny", trusting, "press", "Enter");
+      assert.equal(received.length, 0);
+    }));
+
+  test("an expired trust asks again and is not listed", () =>
+    session(`${app}/app`, async (human) => {
+      const expired = config("expired", "2020-01-01T00:00:00.000Z");
+      await asks(human, "deny", expired, "click", await ref("button Save"));
+      assert.equal(received.length, 0);
+      assert.match(await cliWith(expired, "policy"), /^trusted apps: none$/m);
+    }));
+
+  test("a destination or a page that changes after the snapshot does not get the trust", () =>
+    session(`${app}/app`, async (human) => {
+      let save = await ref("button Save");
+      await human.evaluate(`document.getElementById("save").form.action = ${JSON.stringify(`${other}/sent`)}`);
+      await asks(human, "deny", trusting, "click", save);
+
+      await cli("open", `${app}/app`);
+      save = await ref("button Save");
+      await human.navigate(`${other}/app`);
+      assert.match(await cliErrorWith(trusting, "click", save), /no longer loaded|the user denied|changed/);
+      await cli("fill", await ref("textbox Q"), "x");
+      await asks(human, "deny", trusting, "press", "Enter");
+      assert.equal(received.length, 0);
+    }));
+
+  test("confirm always does not ask for a plain click on a trusted origin, and asks elsewhere", () =>
+    session(`${app}/app`, async (human) => {
+      const always = { ...trusting, OPEN_EYES_CONFIRM: "always" };
+      await quiet(human, always, "click", await ref("button Plain"));
+      assert.match(await lastLog(), /allowed by trust/);
+      assert.equal(await title(), "plain");
+      await cli("open", `${other}/app`);
+      await asks(human, "deny", always, "click", await ref("button Plain"));
+      assert.equal(await title(), "App");
+    }));
+
+  // A command that went ahead may have left a new page: "wait" draws "Hand back" on it again.
+  const handBack = async (human: Human) => {
+    const waiting = cli("wait", "--timeout", "20").catch(() => {});
+    await sleep(500);
+    await human.click("back").catch(() => {});
+    await waiting;
+  };
+  /** The person clicks the page's own button, as the agent did not. */
+  const personOpensConfirm = async (human: Human) => {
+    const at = await human.evaluate(`(() => { const r = document.querySelector("button").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const mouse = (type: string) => human.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await mouse("mousePressed");
+    mouse("mouseReleased").catch(() => {}); // It does not return while the confirm is open.
+    await until(async () => (await cli("dialog")).includes("Delete it?"), "the confirm");
+  };
+
+  for (const [name, field, args, command] of [
+    ["press Enter in a form", "textbox Q", () => ["press", "Enter"], "press Enter"],
+    ["fill of a password field", "textbox Secret", (secret: string) => ["fill", secret, "hunter2-taken"], "typing into"],
+  ] as const) {
+    test(`Take control during the pause stops a trusted ${name}`, () =>
+      session(`${app}/app`, async (human) => {
+        const target = await ref(field);
+        if (command === "press Enter") await cli("fill", target, "x");
+        const slow = { ...trusting, OPEN_EYES_SLOWMO: "5000" };
+        const running = cliWith(slow, ...args(target)).then(
+          (out) => `ran: ${out}`,
+          (error: { stderr: string }) => `failed: ${error.stderr.trim()}`,
+        );
+        await until(async () => (await human.overlay(`${OVERLAY_STATE}?.root?.textContent`)).includes(command), "the announced action");
+        await human.click("take");
+        const out = await running;
+        const password = await human.evaluate(`document.querySelector("[type=password]")?.value`);
+        await handBack(human);
+        assert.match(out, /^failed: .*the user has taken control/s);
+        assert.equal(received.length, 0);
+        assert.equal(password, "");
+      }));
+  }
+
+  test("trust does not accept a confirm the person opened", () =>
+    session(`${app}/confirms`, async (human) => {
+      await personOpensConfirm(human);
+      try {
+        assert.match(await cliErrorWith(trusting, "dialog", "accept"), /needs the user's own answer/);
+      } finally {
+        await human.answer(false).catch(() => {});
+      }
+      assert.equal(await title(), "kept");
+    }));
+
+  test("trust does not accept a confirm while the person has control", () =>
+    session(`${app}/confirms`, async (human) => {
+      await human.click("take");
+      await personOpensConfirm(human);
+      try {
+        assert.match(await cliErrorWith(trusting, "dialog", "accept"), /taken control|needs the user's own answer/);
+      } finally {
+        await human.answer(false).catch(() => {});
+        await handBack(human);
+      }
+    }));
+
+  test("trust does not accept a confirm that an iframe opened, though the agent clicked there", () =>
+    session(`${app}/confirms`, async () => {
+      assert.match(await cliWith(trusting, "click", await ref("button Frame open")), /the page is showing a confirm: "Delete it\?"/);
+      try {
+        assert.match(await cliErrorWith(trusting, "dialog", "accept"), /needs the user's own answer/);
+      } finally {
+        await cli("dialog", "dismiss").catch(() => {});
+      }
+      assert.equal(await title(), "kept");
+    }));
+
+  test("a script that is already running asks once the trust is removed", () =>
+    session(`${app}/app`, async (human) => {
+      const revocable = config("revocable", "2999-01-01T00:00:00.000Z");
+      const script = join(root, "revoked.js");
+      writeFileSync(
+        script,
+        `await page.click({ name: "Plain", role: "button" });
+         await page.waitForText("trust removed");
+         await page.click({ name: "Save", role: "button" });`,
+      );
+      const running = asks(human, "deny", revocable, "run", script);
+      running.catch(() => {}); // Awaited below.
+      await until(async () => (await human.evaluate("document.title")) === "plain", "the script to start waiting");
+      await cliWith(revocable, "policy", "untrust", app);
+      await human.evaluate(`document.body.append("trust removed"), 1`);
+      await running;
+      assert.equal(received.length, 0);
+    }));
+
+  test("confirm always asks before eval, on a trusted origin too", () =>
+    session(`${app}/app`, async (human) => {
+      await asks(human, "deny", { ...trusting, OPEN_EYES_CONFIRM: "always" }, "eval", "document.title = 'ran'");
+      assert.equal(await title(), "App");
+    }));
+
+  test("the banner says trusted page on a trusted page only", () =>
+    session(`${app}/app`, async (human) => {
+      const banner = () => human.overlay(`${OVERLAY_STATE}?.root?.textContent`) as Promise<string>;
+      await quiet(human, trusting, "click", await ref("button Plain"));
+      assert.match(await banner(), /open-eyes · trusted page · /);
+      await cli("open", `${other}/app`);
+      await quiet(human, trusting, "click", await ref("button Plain"));
+      assert.match(await banner(), /open-eyes · /);
+      assert.doesNotMatch(await banner(), /trusted page/);
+    }));
+
+  test("only a terminal can trust an app; policy lists it, and untrust and reset remove it", async () => {
+    const fresh = config("no-terminal");
+    const file = join(fresh.XDG_CONFIG_HOME, "open-eyes", "policy.json");
+    assert.match(await cliErrorWith(fresh, "policy", "trust", "http://localhost:3000"), /yourself in a terminal/);
+    assert.match(await cliErrorWith(fresh, "policy", "trust", "http://localhost:3000", "--for", "2h"), /yourself in a terminal/);
+    for (const time of ["0h", "2d", "-1h", "soon"]) {
+      assert.match(await cliErrorWith(fresh, "policy", "trust", "http://localhost:3000", "--for", time), /--for needs/);
+    }
+    assert.match(await cliErrorWith(fresh, "policy", "trust", "https://example.com"), /not a development address/);
+    assert.ok(!existsSync(file), "nothing was saved");
+
+    const until = "2999-01-01T00:00:00.000Z";
+    for (const remove of [["untrust", `${app}/some/path`], ["reset"]]) {
+      const saved = config("removed", until);
+      assert.ok((await cliWith(saved, "policy")).includes(`trusted apps: ${app} until ${new Date(until).toLocaleString()}`));
+      assert.match(await cliWith(saved, "policy", ...remove), /^trusted apps: none$/m);
+      assert.match(await cliWith(saved, "policy"), /^trusted apps: none$/m);
+    }
+    assert.match(await cliErrorWith(fresh, "policy", "untrust", app), /was not trusted/);
+
+    const damaged = config("public-host");
+    writeFileSync(join(damaged.XDG_CONFIG_HOME, "open-eyes", "policy.json"), JSON.stringify({ trust: [{ origin: "https://example.com", until }] }));
+    assert.match(await cliErrorWith(damaged, "open", fixture("links.html")), /policy cannot be read, so nothing is allowed/);
+  });
+  });
+
   test("a damaged policy file allows nothing", async () => {
     const config = { XDG_CONFIG_HOME: join(root, "damaged") };
     mkdirSync(join(root, "damaged", "open-eyes"), { recursive: true });
