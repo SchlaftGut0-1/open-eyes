@@ -19,7 +19,7 @@ the user asks for their everyday browser: `open-eyes connect --browser <name>` (
 1. `open-eyes open <url>`
 2. `open-eyes snapshot`: what is on screen, one element per line like `button Save @3`;
    quoted lines are text, plus an outline of headings off screen.
-3. `open-eyes click @3`, `fill @4 "text"`, `select @5 "Option"`, `hover @6`,
+3. `open-eyes click @3`, `fill @4 "text"` (dates `2026-12-31`, times `08:30`), `select @5 "Option"`, `hover @6`,
    `upload @7 file.pdf`, `press Enter`. Each prints what changed. After "the page
    changed to ...", old refs are rejected.
    No ref? `click --name "Save"`.

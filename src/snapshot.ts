@@ -28,6 +28,10 @@ const INTERACTIVE = new Set([
   "switch",
   "slider",
   "spinbutton",
+  // Chromium's roles for <input type="date">, for datetime-local, month and week, and for time.
+  "Date",
+  "DateTime",
+  "InputTime",
   "menuitem",
   "menuitemcheckbox",
   "menuitemradio",
@@ -75,7 +79,7 @@ const nameFromContents = (node: AXNode) =>
 /** Text with no letters or digits, such as the "|" and "·" between links. */
 const PUNCTUATION_ONLY = /^[\p{P}\p{S}\s]+$/u;
 
-const truncate = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text);
+export const truncate = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text);
 
 /**
  * Element names and values are printed bare to save tokens, and quoted only when they could

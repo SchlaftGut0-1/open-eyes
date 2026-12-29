@@ -224,7 +224,7 @@ agent that is itself compromised: it has a shell and could edit the policy file.
 | `snapshot` | Print what is on screen as text, plus an outline of the rest; actionable elements get `@N` refs. Iframes, also cross-origin ones (payment forms, embedded logins), are nested under an `iframe` line and work like the rest of the page |
 | `snapshot --find <text>` / `--scope @N` / `--diff` / `--full` / `--interactive` | Matching lines, one element, what changed, the whole page, or only what can be acted on |
 | `click <@N>` | Click an element. Instead of `@N`, `click`, `fill`, `select`, `hover` and `upload` take `--name <text> [--role <role>]`: the element with that accessible name, no snapshot needed |
-| `fill <@N> <text>` | Replace a field's content |
+| `fill <@N> <text>` | Replace a field's content. Date and time fields take `2026-12-31`, `08:30`, `2026-12-31T08:30`, `2026-12` or `2026-W52` |
 | `press <key>` | Press a key |
 | `select <@N> <option>` | Choose an option by its text in a dropdown (native or custom) |
 | `hover <@N>` | Move the mouse over an element and report the menu or tooltip that appeared |

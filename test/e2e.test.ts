@@ -2489,4 +2489,334 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       server.close();
     }
   });
+
+  describe("fill reads the field back (#313)", () => {
+    // Input.insertText sends no keydown of its own.
+    const KEYS_ONLY = `onkeydown="this.last=event.key" onbeforeinput="if(event.inputType==='insertText'&&event.data!==this.last)event.preventDefault()"`;
+    const CLEARS = `oninput="const t=this;setTimeout(()=>t.value='',30)"`;
+    const JUMPS_ONCE = `onfocus="if(!this.done){this.done=1;const o=this.nextElementSibling;setTimeout(()=>o.focus(),0)}"`;
+    const JUMPS = `onfocus="const o=this.nextElementSibling;setTimeout(()=>o.focus(),0)"`;
+    const other = (name: string) => `<input aria-label="${name}">`;
+    const widget = `<input aria-label="Jump" ${JUMPS_ONCE}>${other("Beside")}<input aria-label="Keys" ${KEYS_ONLY}>
+      <input aria-label="Reverted" ${CLEARS}><input type="date" aria-label="Departure">
+      <select aria-label="Country"><option>Choose one</option><option>Ecuador</option></select>`;
+    const shadow = (mode: string) =>
+      `<div id="host"></div><script>host.attachShadow({ mode: "${mode}" }).innerHTML = ${JSON.stringify(widget)}</script>`;
+
+    const pages: Record<string, string> = {
+      "/plain": `<input aria-label="Plain"><textarea aria-label="Area"></textarea>
+        <div contenteditable role="textbox" aria-label="Editor">old</div>
+        <input type="email" aria-label="Mail"><input type="number" aria-label="Amount"><input type="search" aria-label="Query">`,
+      "/focus": `<input aria-label="Once" ${JUMPS_ONCE}>${other("First")}
+        <input type="password" aria-label="Pin" ${JUMPS_ONCE}>${other("Second")}
+        <input aria-label="Always" ${JUMPS}>${other("Third")}
+        <input type="date" aria-label="Departure" ${JUMPS}>${other("Fourth")}
+        <input aria-label="Late" id="late">
+        <script>late.addEventListener("focus", () => { const next = late.cloneNode(); late.replaceWith(next); next.focus(); }, { once: true })</script>`,
+      "/formats": `<input type="tel" aria-label="Phone" oninput="const d=this.value.replace(/\\D/g,'');if(d.length===10)this.value='('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6)">
+        <input maxlength="3" aria-label="Code">`,
+      "/refused": `<input aria-label="Reverted" ${CLEARS}>
+        <input aria-label="Digits" onbeforeinput="if(/\\D/.test(event.data??''))event.preventDefault()">
+        <input aria-label="React" value="old" oninput="const t=this;setTimeout(()=>t.value='old',30)">
+        <input aria-label="Keys" value="before" ${KEYS_ONLY}>
+        <input aria-label="Wipe" value="old"><input type="number" aria-label="Count" value="5">
+        <textarea aria-label="Lines" ${KEYS_ONLY}></textarea><input aria-label="Same" value="abc" maxlength="3">
+        <script>window.keys = []; for (const type of ["keydown", "keyup"]) addEventListener(type, (e) => keys.push([e.key, e.keyCode]), true)</script>`,
+      "/replaced": `<input aria-label="Keyed" oninput="this.replaceWith(Object.assign(this.cloneNode(), { value: '' }))">
+        <input aria-label="Removed" oninput="this.remove()">
+        <input aria-label="Accepted" oninput="const v=this.value,t=this;setTimeout(()=>t.outerHTML='<p>Saved: '+v+'</p>',30)">
+        <input type="search" aria-label="Go" oninput="location.href='/next'">`,
+      "/next": "<title>Results</title><h1>Results</h1>",
+      "/secret": `<input type="password" aria-label="Secret" ${CLEARS}><input type="password" aria-label="Short" maxlength="3">`,
+      // React hears of a value only if the native setter set it.
+      "/dates": `<input type="date" aria-label="Departure" min="2030-01-01" max="2030-12-31"><input type="time" aria-label="Alarm">
+        <input type="datetime-local" aria-label="Meeting"><input type="month" aria-label="Billing"><input type="week" aria-label="Sprint">
+        <input type="date" aria-label="Frozen" value="2020-01-01" readonly><input type="date" aria-label="Off" value="2020-01-01" disabled>
+        <script>
+          window.seen = {};
+          for (const input of document.querySelectorAll("input")) {
+            const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+            let tracked = input.value, state = input.value;
+            Object.defineProperty(input, "value", { get() { return native.get.call(this); }, set(v) { tracked = String(v); native.set.call(this, v); } });
+            const heard = (event) => {
+              (seen[input.ariaLabel] ??= new Set()).add(event.type);
+              if (input.value !== tracked) state = tracked = input.value;
+              setTimeout(() => (input.value = state), 0);
+            };
+            input.addEventListener("input", heard);
+            input.addEventListener("change", heard);
+          }
+        </script>`,
+      "/in-frame": `<iframe src="/widget" width="600" height="200"></iframe>`,
+      "/open-shadow": shadow("open"),
+      "/closed-shadow": shadow("closed"),
+      "/widget": widget,
+    };
+    const server = createServer((request, response) => {
+      const { port } = server.address() as AddressInfo;
+      response.setHeader("content-type", "text/html");
+      // localhost and 127.0.0.1 are different sites, so this iframe runs in its own process.
+      const cross = `<iframe src="http://127.0.0.1:${port}/widget" width="600" height="200"></iframe>`;
+      response.end(request.url === "/cross-frame" ? cross : (pages[request.url!] ?? ""));
+    });
+    let site = "";
+    before(async () => {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      site = `http://localhost:${(server.address() as AddressInfo).port}`;
+    });
+    after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    const open = async (path: string) => {
+      await cli("open", site + path);
+      return cli("snapshot", "--full");
+    };
+    const field = (snapshot: string, name: string) => {
+      const line = snapshot.split("\n").find((l) => new RegExp(`^ *(?!spinbutton |button )\\S+ ${name}( .*)? @\\d+$`).test(l));
+      assert.ok(line, `no ref for the field ${name} in:\n${snapshot}`);
+      return line.match(/@\d+$/)![0];
+    };
+    const tried = (...args: string[]) =>
+      cli(...args).then(
+        (out) => `ran: ${out}`,
+        (error: { stderr: string }) => `failed: ${error.stderr.trim()}`,
+      );
+    const value = (name: string) =>
+      cli("eval", `document.querySelector('[aria-label="${name}"]').value`);
+
+    test("plain fields, line breaks, spaces and the same text again still say filled", async () => {
+      const snapshot = await open("/plain");
+      for (const [name, text] of [
+        ["Plain", "Ana"],
+        ["Plain", "Ana"],
+        ["Area", "one\r\ntwo\nthree"],
+        ["Editor", "two  spaces\nand a line"],
+        ["Editor", "two  spaces\nand a line"],
+        ["Mail", "ana@example.com"],
+        ["Amount", "12.5"],
+        ["Query", "open eyes"],
+      ]) {
+        // A number input is itself a spinbutton.
+        const ref = name === "Amount" ? refOf(snapshot, "spinbutton Amount") : field(snapshot, name);
+        const out = await cli("fill", ref, text);
+        assert.match(out.split("\n")[0], new RegExp(`^filled \\S+ "${name}"$`), name);
+      }
+      assert.equal(await value("Area"), "one\ntwo\nthree");
+      assert.equal(await value("Amount"), "12.5");
+    });
+
+    test("focus the page moves once is put back, for a text and a password field", async () => {
+      const snapshot = await open("/focus");
+      for (const [name, beside] of [["Once", "First"], ["Pin", "Second"]]) {
+        assert.match(await tried("fill", field(snapshot, name), "1234"), /^ran: filled/, name);
+        assert.equal(await value(name), "1234", name);
+        assert.equal(await value(beside), "", beside);
+      }
+    });
+
+    test("focus the page keeps moving fails, and the text goes into no other field", async () => {
+      const snapshot = await open("/focus");
+      for (const [name, beside, text] of [["Always", "Third", "hello"], ["Departure", "Fourth", "2026-12-31"]]) {
+        assert.match(await tried("fill", field(snapshot, name), text), /^failed: .*the keyboard focus moved before the text was typed;/, name);
+        assert.equal(await value(name), "", name);
+        assert.equal(await value(beside), "", beside);
+      }
+    });
+
+    test("a field replaced as it takes the focus does not pass the text to the new one", async () => {
+      const snapshot = await open("/focus");
+      assert.match(await tried("fill", field(snapshot, "Late"), "hello"), /^failed: .*(gone|replaced|moved).*snapshot/);
+      assert.equal(await value("Late"), "");
+    });
+
+    test("a field that formats or cuts the text is filled, and says what it shows now", async () => {
+      const snapshot = await open("/formats");
+      assert.match(await tried("fill", field(snapshot, "Phone"), "5551234567"), /^ran: filled [^\n]*\(555\) 123-4567/);
+      const cut = await tried("fill", field(snapshot, "Code"), "abcdef");
+      assert.match(cut, /^ran: filled [^\n]*abc(?!def)/);
+      assert.match(cut.split("\n")[0], /part/);
+    });
+
+    test("a field that does not take the text fails, by command and in a run script", async () => {
+      const snapshot = await open("/refused");
+      for (const [name, text] of [["Reverted", "hello"], ["Digits", "hello"], ["React", "new"]]) {
+        assert.match(await tried("fill", field(snapshot, name), text), /^failed: /, name);
+      }
+      const script = join(root, "not-taken.js");
+      writeFileSync(script, `await page.fill({ name: "Reverted" }, "hello"); return "went on";`);
+      assert.match(await tried("run", script), /^failed: /);
+    });
+
+    test("a field that only takes real key presses gets the text, punctuation included", async () => {
+      const snapshot = await open("/refused");
+      const text = "O'Brien #1.50! (ok)";
+      assert.match(await tried("fill", field(snapshot, "Keys"), text), /^ran: filled textbox "Keys"(\n|$)/);
+      assert.equal(await value("Keys"), text);
+      await cli("press", ".");
+      await cli("press", "!");
+      const keys = JSON.parse(await cli("eval", "JSON.stringify(keys)")) as [string, number][];
+      for (const key of [".", "!"]) assert.ok(keys.some(([k]) => k === key), `no key event for ${key}`);
+      // The key codes of Page Up to Down arrow, Insert and Delete.
+      const commands = keys.filter(([k, code]) => /^[^a-z0-9 ]$/i.test(k) && ((code >= 33 && code <= 40) || code === 45 || code === 46));
+      assert.deepEqual(commands, []);
+    });
+
+    test("text with a line break or a tab is never typed with key presses, so no Enter or Tab is sent", async () => {
+      const snapshot = await open("/refused");
+      for (const [name, text] of [["Lines", "one\ntwo"], ["Lines", "one\r\ntwo"], ["Lines", "one\ttwo"], ["Keys", "one\ntwo"]]) {
+        assert.match(await tried("fill", field(snapshot, name), text), /^failed: /, JSON.stringify(text));
+      }
+      assert.doesNotMatch(await cli("eval", "JSON.stringify(keys)"), /"(Enter|Tab|\\r|\\n|\\t)"/);
+    });
+
+    test("a text cut to what the field already held is filled, and says only a part fits", async () => {
+      const snapshot = await open("/refused");
+      const out = await tried("fill", field(snapshot, "Same"), "abcdef");
+      assert.match(out, /^ran: filled textbox "Same"/);
+      assert.match(out.split("\n")[0], /part/);
+      assert.equal(await value("Same"), "abc");
+    });
+
+    test("letters in a number field that had a value fail, and say the old value was erased", async () => {
+      const snapshot = await open("/refused");
+      assert.match(await tried("fill", refOf(snapshot, "spinbutton Count"), "abc"), /^failed: .*old value was erased/);
+      assert.equal(await value("Count"), "");
+    });
+
+    test("an empty text clears the field, and fails on one that writes its value back", async () => {
+      const snapshot = await open("/refused");
+      assert.match(await tried("fill", field(snapshot, "Wipe"), ""), /^ran: filled textbox "Wipe"/);
+      assert.equal(await value("Wipe"), "");
+      assert.match(await tried("fill", field(snapshot, "React"), ""), /^failed: /);
+    });
+
+    const gone = (name: string) =>
+      new RegExp(`^ran: typed into textbox "${name}", but the field is no longer on the page; check what the page did with the text\\n`);
+
+    test("a field gone after typing is neither an error nor \"filled\", and its replacement gets no text", async () => {
+      const snapshot = await open("/replaced");
+      assert.match(await tried("fill", field(snapshot, "Keyed"), "hello"), gone("Keyed"));
+      assert.equal(await value("Keyed"), "");
+      assert.match(await tried("fill", field(snapshot, "Removed"), "hello"), gone("Removed"));
+      const accepted = await tried("fill", field(snapshot, "Accepted"), "Ana");
+      assert.match(accepted, gone("Accepted"));
+      assert.match(accepted, /Saved: Ana/);
+    });
+
+    test("a search box whose page navigates is filled, and reports the new page", async () => {
+      const snapshot = await open("/replaced");
+      assert.match(await tried("fill", field(snapshot, "Go"), "x"), /^ran: filled [^]*the page changed to .*\/next/);
+    });
+
+    test("a password that is not taken fails without showing it in a message, log or trace", async () => {
+      const snapshot = await open("/secret");
+      await cli("trace", "start", "Secret");
+      let refused = "";
+      let cut = "";
+      try {
+        refused = await tried("fill", field(snapshot, "Secret"), "hunter2-secret");
+        cut = await tried("fill", field(snapshot, "Short"), "hunter2-secret");
+      } finally {
+        const id = (await cli("trace", "stop", "failed")).match(/stopped trace ([\w-]+)/)![1];
+        const stored = readFileSync(join(root, "state", "open-eyes", "traces", `${id}.jsonl`), "utf8");
+        await cli("trace", "delete", id);
+        assert.doesNotMatch(stored, /hunter2/);
+      }
+      assert.match(refused, /^failed: .*"Secret".*did not take/);
+      assert.match(cut.split("\n")[0], /^ran: filled textbox "Short".*\b3\b/);
+      assert.doesNotMatch(refused + cut, /hun/);
+      assert.doesNotMatch(await cli("log", "--limit", "5"), /hunter2/);
+    });
+
+    test("date and time fields have a ref with their name and value", async () => {
+      await open("/dates");
+      await cli("eval", "const set = (name, v) => (document.querySelector('[aria-label=' + name + ']').value = v); set('Departure', '2030-05-06'); set('Alarm', '08:30')");
+      const snapshot = await cli("snapshot", "--full");
+      for (const name of ["Departure", "Alarm", "Meeting", "Billing", "Sprint"]) field(snapshot, name);
+      assert.match(snapshot, /Departure value=.*2030.* @\d+$/m);
+      assert.match(snapshot, /Alarm value=.*30.* @\d+$/m);
+    });
+
+    test("fill takes date and time values in the input's format, and React sees them", async () => {
+      const snapshot = await open("/dates");
+      for (const [name, text] of [
+        ["Departure", "2026-12-31"],
+        ["Alarm", "08:30"],
+        ["Meeting", "2026-12-31T08:30"],
+        ["Billing", "2026-12"],
+        ["Sprint", "2026-W52"],
+      ]) {
+        assert.match(await tried("fill", field(snapshot, name), text), new RegExp(`^ran: filled [^\\n]*"${name}"`), name);
+        assert.equal(await value(name), text, name);
+        assert.equal(await cli("eval", `[...seen.${name}].sort().join()`), "change,input", name);
+        assert.match(await tried("fill", field(snapshot, name), text), /^ran: filled/, `${name} again`);
+        assert.match(await tried("fill", field(snapshot, name), ""), /^ran: filled/, `clear ${name}`);
+        assert.equal(await value(name), "", name);
+      }
+    });
+
+    test("a date or time value in the wrong format fails with the right one, and keeps the old value", async () => {
+      const snapshot = await open("/dates");
+      for (const [name, good, bad, example] of [
+        ["Departure", "2030-05-06", "31/12/2026", /\d{4}-\d{2}-\d{2}/],
+        ["Departure", "2030-05-06", "2026-02-30", /\d{4}-\d{2}-\d{2}/],
+        ["Alarm", "08:30", "8.30 pm", /\d{2}:\d{2}/],
+        ["Meeting", "2030-05-06T08:30", "2026-12-31", /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/],
+        ["Billing", "2030-05", "December 2026", /\d{4}-\d{2}/],
+        ["Sprint", "2030-W05", "52", /\d{4}-W\d{2}/],
+      ] as const) {
+        const ref = field(snapshot, name);
+        await cli("fill", ref, good);
+        const out = await tried("fill", ref, bad);
+        assert.match(out, /^failed: /, `${name} ${bad}`);
+        assert.match(out.replaceAll(bad, ""), example, name);
+        assert.equal(await value(name), good, name);
+      }
+    });
+
+    test("fill on a part of a date or time field, or its picker button, fills the whole field", async () => {
+      const lines = (await open("/dates")).split("\n");
+      const from = lines.findIndex((l) => / Alarm( |$)/.test(l));
+      for (const [what, text] of [[/^ *spinbutton .*Hours.* @\d+$/, "09:45"], [/^ *button .* @\d+$/, "17:05"]] as const) {
+        const line = lines.slice(from + 1).find((l) => what.test(l));
+        assert.ok(line, `no ${what} after Alarm in:\n${lines.join("\n")}`);
+        assert.match(await tried("fill", line.match(/@\d+$/)![0], text), /^ran: filled/, line);
+        assert.equal(await value("Alarm"), text, line);
+      }
+    });
+
+    test("read-only and disabled date fields are refused", async () => {
+      const snapshot = await open("/dates");
+      for (const name of ["Frozen", "Off"]) {
+        assert.match(await tried("fill", field(snapshot, name), "2026-12-31"), /^failed: .*read-only/, name);
+        assert.equal(await value(name), "2020-01-01");
+      }
+    });
+
+    for (const path of ["/in-frame", "/cross-frame", "/open-shadow", "/closed-shadow"]) {
+      test(`the same in ${path.replace("/", "")}`, async () => {
+        const snapshot = await open(path);
+        const wrong: string[] = [];
+        for (const [name, text, expected] of [
+          ["Jump", "one", /^ran: filled/],
+          ["Keys", "two", /^ran: filled/],
+          ["Reverted", "three", /^failed: .*did not take/],
+          ["Departure", "2026-12-31", /^ran: filled/],
+          ["Country", "Ecuador", /^ran: chose "Ecuador"/],
+        ] as const) {
+          const out = await tried("fill", field(snapshot, name), text);
+          if (!expected.test(out)) wrong.push(`${name}: ${out}`);
+        }
+        assert.deepEqual(wrong, []);
+        const now = await cli("snapshot", "--full");
+        assert.match(now, /Jump value=one( |$)/m);
+        assert.match(now, /Keys value=two( |$)/m);
+        assert.doesNotMatch(now, /Beside value=/);
+        assert.match(now, /Departure value=.*2026/);
+        assert.match(now, /Country value=Ecuador/);
+      });
+    }
+  });
 });

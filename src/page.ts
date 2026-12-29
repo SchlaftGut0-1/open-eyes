@@ -11,7 +11,7 @@ import { browserControl, overlayControl, TAKEN_BY_USER, type Control } from "./c
 import { OVERLAY_WORLD, OWNER_EXPRESSION, overlayExpression, type OverlayAction, type OverlayCommand, type Owner } from "./overlay.ts";
 import { blockedReason, isRiskyClick, isTrusted, loadPolicy, PolicyError, type Policy } from "./policy.ts";
 import { ask, QUESTION_WAITING, questionWaiting, readQuestion } from "./question.ts";
-import { formatSnapshot, nodeKey, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
+import { formatSnapshot, nodeKey, truncate, type AXNode, type Frame, type LineNode } from "./snapshot.ts";
 import { space, spaceDir, stateDir, type Ref, type State } from "./state.ts";
 import { diffLines, findLines, interactiveIndexes, paginate, refsByName, subtree, viewportView, type Position } from "./view.ts";
 
@@ -22,6 +22,7 @@ export type Box = { x: number; y: number; width: number; height: number };
 export type Target = string | { name: string; role?: string };
 /** from[0] is the origin of the action's own frame; the rest are the frames around it. */
 type Reach = { from: string[]; to: string[] };
+type FieldAt = { backendNodeId: number; frame?: string; objectId: string };
 type Effect = { document: string; label: string; control?: string; submits: boolean; reach?: Reach };
 const describeTarget = (target: Target) =>
   typeof target === "string" ? target : `${target.role ? `${target.role} ` : ""}${JSON.stringify(target.name)}`;
@@ -135,12 +136,19 @@ const CHOOSE_THIS_OPTION = `function () {
 const MAX_NETWORK_WAIT_MS = 2000;
 const CONTENT_REQUESTS = new Set(["Fetch", "XHR"]);
 
-// What fill can do with an element: type into it, choose in it (a native <select>), or
+const DATE_FORMATS = {
+  date: "YYYY-MM-DD, such as 2026-12-31",
+  time: "HH:MM (24 hours), such as 08:30",
+  "datetime-local": "YYYY-MM-DDTHH:MM, such as 2026-11-30T08:30",
+  month: "YYYY-MM, such as 2026-12",
+  week: "YYYY-Www, such as 2026-W07",
+};
+
+// What fill can do with an element: type into it, choose in it (a native <select>), set it (a date or time), or
 // nothing, with what to use instead. Agents and small models trust a "filled" report, so
 // fill must fail on a link or a checkbox instead of pretending it typed.
 const FIELD_KIND = `function () {
   if (this instanceof HTMLSelectElement) return { kind: "select" };
-  if (this.isContentEditable) return { kind: "text" };
   if (this instanceof HTMLTextAreaElement || this instanceof HTMLInputElement) {
     const type = this instanceof HTMLInputElement ? this.type : "textarea";
     if (type === "file") return { kind: "none", instead: "upload" };
@@ -148,10 +156,59 @@ const FIELD_KIND = `function () {
       return { kind: "none", instead: "click" };
     }
     if (this.readOnly || this.disabled) return { kind: "none", readOnly: true };
+    const format = ${JSON.stringify(DATE_FORMATS)}[type];
+    if (format) return { kind: "date", format };
     return { kind: type === "password" ? "password" : "text" };
   }
+  if (this.isContentEditable && !this.closest("button")) return { kind: "text" };
   return { kind: "none", instead: "click" };
 }`;
+
+// The parts and the picker button of a date or time input are in its shadow root.
+const DATE_FIELD_OF_PART = `function () {
+  const root = this.getRootNode();
+  const host = root instanceof ShadowRoot ? root.host : null;
+  return host instanceof HTMLInputElement && host.type in ${JSON.stringify(DATE_FORMATS)} ? host : null;
+}`;
+
+// In an isolated world "value" is the native setter, so frameworks like React see the change.
+const SET_DATE = `function (wanted) {
+  const probe = document.createElement("input");
+  probe.type = this.type;
+  probe.value = wanted;
+  if (wanted && !probe.value) return null;
+  this.value = probe.value;
+  this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  this.dispatchEvent(new Event("change", { bubbles: true }));
+  return probe.value;
+}`;
+
+/** A password's content never leaves the page: `shown` is not set. */
+type FieldNow = { state: "holds" | "cut" | "other" | "refused" | "gone"; length: number; erased?: boolean; shown?: string };
+
+// The browser and editors change the spaces in rich text.
+const FIELD_CHECK = `function (secret) {
+  const rich = !(this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement);
+  const norm = (text) => (rich ? text.replace(/[\\s\\u{200B}]+/gu, " ").trim() : text);
+  const read = () => norm(rich ? this.innerText : this.value);
+  const before = read();
+  return (text) => {
+    if (!this.isConnected) return { state: "gone", length: 0 };
+    const now = read();
+    const wanted = norm(text);
+    let state = "other";
+    if (now === wanted) state = "holds";
+    else if (now && wanted.startsWith(now)) state = "cut";
+    else if (!now || now === before) state = "refused";
+    return { state, length: now.length, erased: !now && !!before, ...(secret || this.type === "password" ? {} : { shown: now }) };
+  };
+}`;
+
+/** Only to find the frame a node is in, see #placeOf; nothing else may run there. */
+const FINDER_WORLD = `${OVERLAY_WORLD}-finder`;
+
+const IS_ACTIVE = "function () { return this.getRootNode().activeElement === this; }";
+const FOCUS_MOVED = 'the keyboard focus moved before the text was typed; run "open-eyes snapshot" again';
 
 // Whether submitting a form is worth asking about. A search is not: a form in a search
 // landmark, or one whose only field is a search box. A form with a password field always
@@ -186,7 +243,11 @@ const CLICK_SUBMITS_RISKY_FORM = `function () {
 // A field named like a property of its form hides that property, so the prototypes read it.
 const REACH = `function (key) {
   const read = (type, name, node) => Object.getOwnPropertyDescriptor(type.prototype, name).get.call(node);
-  const submits = (el) => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && ["submit", "image"].includes(el.type);
+  const submits = (el) => {
+    // An element of another document's world matches no instanceof here: fail, so the user is asked, instead of "goes nowhere".
+    if (!(el instanceof Node)) throw new Error("cannot tell what this element is");
+    return (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && ["submit", "image"].includes(el.type);
+  };
   const action = (form, button) => (button?.hasAttribute("formaction") ? button.formAction : read(HTMLFormElement, "action", form));
   const to = [];
   const follow = (start) => {
@@ -200,7 +261,8 @@ const REACH = `function (key) {
       } else if (el instanceof SVGAElement) {
         to.push(new URL(el.href.animVal, el.baseURI).href);
       } else if (el instanceof Element && Element.prototype.matches.call(el, "iframe, frame, object, embed")) {
-        to.push("about:blank");      }
+        to.push("about:blank");
+      }
       if (node instanceof ShadowRoot) node = node.host;
       else node = (node instanceof Element && read(Element, "assignedSlot", node)) || read(Node, "parentNode", node);
     }
@@ -315,6 +377,10 @@ const unlessRefused = <T>(value: T) => (error: unknown): T => {
   return value;
 };
 
+const unlessStopped = <T>(value: T) => (error: unknown): T => {
+  if ((error as Error).message === USER_IN_CONTROL) throw error;
+  return unlessRefused(value)(error);
+};
 
 /** The browser keeps the user name and password of http://user:password@host/ in the URL; the page's location does not. */
 function withoutLogin(url: string): string {
@@ -598,17 +664,30 @@ export class Page {
   }
 
   fill(target: Target, text: string): Promise<string> {
+    const typedBefore = this.typedSecret;
+    this.typedSecret = true; // Until the kind of the field is known: a fill that fails before may hold a password.
     return this.#audited("fill", describeTarget(target), async (entry) => {
       await this.#guard();
-      const { backendNodeId, label, ref, frame } = await this.#resolve(target);
+      let { backendNodeId, label, ref, frame } = await this.#resolve(target);
+      const gone = () => new Error(`${label} is gone; the page changed, run "open-eyes snapshot" again`);
+      let objectId = (await this.#placeOf(backendNodeId, frame))?.objectId;
+      if (!objectId) throw gone();
+      type Kind = { kind: string; instead?: string; readOnly?: boolean; format?: string };
+      let field = await this.#callIn<Kind>(frame, objectId, FIELD_KIND);
+      if (field.instead === "click") {
+        const { result: whole } = await this.#sendIn<{ result: { objectId?: string } }>(frame, "Runtime.callFunctionOn", { objectId, functionDeclaration: DATE_FIELD_OF_PART });
+        if (whole.objectId) {
+          objectId = whole.objectId;
+          backendNodeId = (await this.#sendIn<{ node: { backendNodeId: number } }>(frame, "DOM.describeNode", { objectId })).node.backendNodeId;
+          const [key, known] = this.#refOf(backendNodeId, frame) ?? [];
+          if (key && known) [ref, label] = [`@${key}`, known.label];
+          field = await this.#callIn<Kind>(frame, objectId, FIELD_KIND);
+        }
+      }
       entry.target = `${label} (${text.length} characters)`; // Never the text: it may be a secret.
-      const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
-      const { result: field } = await this.#sendIn<{ result: { value: { kind: string; instead?: string; readOnly?: boolean } } }>(
-        frame,
-        "Runtime.callFunctionOn",
-        { objectId: object.objectId, functionDeclaration: FIELD_KIND, returnByValue: true },
-      );
-      const { kind, instead, readOnly } = field.value;
+      const { kind, instead, readOnly, format } = field;
+      const secret = kind === "password";
+      this.typedSecret = typedBefore || secret; // Before the question: a denied password must not be stored either.
       if (kind === "none") {
         if (readOnly) throw new Error(`${label} is read-only, so nothing can be typed into it`);
         const hint = instead === "upload" ? `use upload ${ref} <file>` : `use click ${ref}; if that opens a field, fill the field`;
@@ -622,7 +701,7 @@ export class Page {
         await this.#announce({ label: `choose "${text}" in ${label}`, x: box.x + box.width / 2, y: box.y + box.height / 2 });
         this.#refuseWhileAsking();
         const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
-          objectId: object.objectId,
+          objectId,
           functionDeclaration: CHOOSE_OPTION,
           arguments: [{ value: text }],
           returnByValue: true,
@@ -633,19 +712,91 @@ export class Page {
       }
       await this.#announce({ label: `typing into ${label}`, x: box.x + 8, y: box.y + box.height / 2 });
       const effect = await this.#effect(backendNodeId, frame);
-      await this.#confirm(`type into ${effect?.label ?? label}, a password field`, kind === "password", effect?.reach);
-      if (kind === "password") this.typedSecret = true;
-      await this.#sendIn(frame, "DOM.focus", { backendNodeId });
-      const network = await this.#trackNetwork();
-      await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: SELECT_CONTENTS });
-      // Inserting over the selection replaces existing content and fires real input events.
-      if (kind === "password" && (await this.#focused().catch(unlessRefused(undefined)))?.node !== nodeKey(frame, backendNodeId)) {
-        await network().catch(() => {});
-        throw new Error(`the keyboard focus moved before the text was typed; run "open-eyes snapshot" again`);
+      await this.#confirm(`type into ${effect?.label ?? label}, a password field`, secret, effect?.reach);
+      const at = { backendNodeId, frame, objectId };
+      let wanted = text.replace(/\r\n?/g, "\n");
+      let check: string | undefined;
+      const connected = () => this.#callIn<boolean>(frame, at.objectId, "function () { return this.isConnected; }").catch(unlessStopped(false));
+      const pageLeft = async () => this.#state.refsLoaderId !== (await this.#loaderId());
+      let typed = false;
+      const sameKind = async () => {
+        const now = await this.#callIn<Kind>(frame, at.objectId, FIELD_KIND).catch(unlessStopped(undefined));
+        if (!now || isDeepStrictEqual(now, field)) return;
+        if (now.kind === "password") this.typedSecret = true;
+        throw new Error(`${label} changed ${typed ? "while fill typed, so fill stopped" : "when it took the focus, so nothing was typed"}; run "open-eyes snapshot" again`);
+      };
+      const write = async (put: () => Promise<unknown>): Promise<FieldNow | undefined> => {
+        const network = await this.#trackNetwork();
+        try {
+          for (const again of [false, true]) {
+            if (!(await connected())) throw gone();
+            const focused = await this.#focusField(at, kind === "date", again ? 200 : 50);
+            await sameKind();
+            if (focused) break;
+            if (again) throw new Error(FOCUS_MOVED);
+          }
+          check ??= (await this.#sendIn<{ result: { objectId: string } }>(frame, "Runtime.callFunctionOn", {
+            objectId: at.objectId,
+            functionDeclaration: FIELD_CHECK,
+            arguments: [{ value: secret }],
+          })).result.objectId;
+          typed = true;
+          await put();
+        } catch (error) {
+          await network().catch(() => {});
+          throw error;
+        }
+        await this.#settleAfterAction(network);
+        return this.#callIn<FieldNow>(frame, check, "function (wanted) { return this(wanted); }", wanted).catch(unlessStopped(undefined));
+      };
+
+      let now = await write(async () => {
+        if (kind === "date") {
+          this.#refuseWhileAsking();
+          const taken = await this.#callIn<string | null>(frame, at.objectId, SET_DATE, wanted);
+          if (taken === null) throw new Error(`${label} does not take that value, so it was not changed; use the format ${format}`);
+          wanted = taken;
+        } else if (wanted) {
+          // Inserting over the selection replaces existing content and fires real input events.
+          await this.#send("Input.insertText", { text: wanted });
+        } else await this.press("Backspace", false);
+      });
+      // Some fields listen to keys only. Never with a line break or a tab: Enter may submit without the question press asks.
+      if (now?.state === "refused" && kind !== "date" && !/[\t\n\v\f\u{2028}\u{2029}]/u.test(wanted)) {
+        if ((await this.#control.owner()) === "user") throw new Error(USER_IN_CONTROL);
+        now = await write(async () => {
+          await this.press("Backspace", false);
+          for (const char of wanted) {
+            await sameKind();
+            if (!(await this.#hasFocus(at))) {
+              if (await connected()) throw new Error(FOCUS_MOVED);
+              return;
+            }
+            if (char.length === 1) await this.press(char, false);
+            else await this.#send("Input.insertText", { text: char });
+          }
+        }).catch(async (error: Error) => {
+          if ([USER_IN_CONTROL, QUESTION_WAITING].includes(error.message) || !(await pageLeft())) throw error;
+          return undefined;
+        });
       }
-      if (text) await this.#send("Input.insertText", { text });
-      else await this.press("Backspace", false);
-      return `filled ${label}${await this.#observe(entry.url, network)}`;
+
+      let note = "";
+      if (!now || now.state === "gone" || now.state === "refused") {
+        if (!(await pageLeft())) {
+          if (now?.state !== "refused") {
+            return `typed into ${label}, but the field is no longer on the page; check what the page did with the text${await this.#changes(entry.url, secret)}`;
+          }
+          if (secret) throw new Error(`${label}: the field did not take it`);
+          if (!wanted) throw new Error(`${label} was not cleared: the page put its content back`);
+          throw new Error(`${label} did not take the text: it ${now.length ? "still holds what it held before" : now.erased ? "is empty, and its old value was erased" : "is empty"}`);
+        }
+      } else if (now.state !== "holds") {
+        const shows = now.shown === undefined ? "" : `; the field now shows ${JSON.stringify(truncate(now.shown))}`;
+        if (now.state === "cut") note = `, but only a part of the text fits (${now.length} of ${wanted.length} characters)${shows}`;
+        else note = shows || `, but the page changed what was typed; the field holds ${now.length} characters`;
+      }
+      return `filled ${label}${note}${await this.#changes(entry.url, secret)}`;
     });
   }
 
@@ -653,7 +804,8 @@ export class Page {
     // "Control+Shift+a": modifiers, then the key (which may itself be "+").
     const [, held, base] = /^((?:(?:Alt|Control|Meta|Shift)\+)*)(.+)$/.exec(key)!;
     const modifiers = held.split("+").reduce((bits, name) => bits | (MODIFIERS[name] ?? 0), 0);
-    const known = KEYS[base] ?? (base.length === 1 ? { code: "", keyCode: base.toUpperCase().charCodeAt(0), text: base } : null);
+    // The character code of "." is the key code of Delete, and that of "!" is Page Up.
+    const known = KEYS[base] ?? (base.length === 1 ? { code: "", keyCode: /[a-z0-9 ]/i.test(base) ? base.toUpperCase().charCodeAt(0) : 0, text: base } : null);
     if (!known) {
       throw new Error(`unknown key "${key}"; use a single character or one of: ${Object.keys(KEYS).join(", ")}, after Alt+, Control+, Meta+ or Shift+ if needed`);
     }
@@ -807,9 +959,7 @@ export class Page {
     });
     if (!select.objectId) return undefined;
     const { node } = await this.#sendIn<{ node: { backendNodeId: number } }>(frame, "DOM.describeNode", { objectId: select.objectId });
-    const [selectRef, selectInfo] = Object.entries(this.#state.refs).find(
-      ([, ref]) => ref.backendNodeId === node.backendNodeId && ref.frame === frame,
-    ) ?? [undefined, undefined];
+    const [selectRef, selectInfo] = this.#refOf(node.backendNodeId, frame) ?? [];
     const selectLabel = selectInfo?.label ?? "a dropdown";
     const name = label.replace(/^option /, "");
     entry.action = "select";
@@ -1251,23 +1401,32 @@ export class Page {
     return { positions, viewport: { top: Math.round(top), height: Math.round(height), pageHeight: Math.round(pageHeight) } };
   }
 
+  async #observe(urlBefore?: string, network?: () => Promise<boolean>): Promise<string> {
+    await this.#settleAfterAction(network);
+    return this.#changes(urlBefore);
+  }
+
   /**
    * What an action changed, so the agent rarely needs a separate snapshot. A move to another
    * page is one line, also when the site navigates without reloading (GitHub, most apps):
    * a diff of the whole page would cost hundreds of tokens and help nobody.
    */
-  async #observe(urlBefore?: string, network?: () => Promise<boolean>): Promise<string> {
-    await this.#settleAfterAction(network);
+  async #changes(urlBefore?: string, secret = false): Promise<string> {
     if (!OBSERVE || !this.#state.refsLoaderId) return "";
+    const movedTo = (url: string) =>
+      `\nthe page changed${secret ? "; its address is not shown: it may hold the password" : ` to ${url}`}; run "open-eyes snapshot" to see it`;
     if (this.#state.refsLoaderId !== (await this.#loaderId())) {
-      return `\nthe page changed to ${await this.url()}; run "open-eyes snapshot" to see it`;
+      return movedTo(await this.url());
     }
-    const { lines, previous } = await this.#capture();
-    if (!previous) return "";
+    // The page may show the password: it is neither printed nor written to the baseline.
+    const captured = secret ? undefined : await this.#capture();
+    if (captured && !captured.previous) return "";
     const url = await this.url();
     if (urlBefore && withoutHash(url) !== withoutHash(urlBefore)) {
-      return `\nthe page changed to ${url}; run "open-eyes snapshot" to see it`;
+      return movedTo(url);
     }
+    if (!captured?.previous) return "\nwhat the page changed is not shown: it may hold the password";
+    const { lines, previous } = captured;
     const changes = diffLines(previous, lines);
     if (!changes) return `\nthe page changed a lot; run "open-eyes snapshot" to see it`;
     if (!changes.length) return "\nno visible changes";
@@ -1378,12 +1537,48 @@ export class Page {
     }
   }
 
+  #refOf(backendNodeId: number, frame?: string): [string, Ref] | undefined {
+    return Object.entries(this.#state.refs).find(([, ref]) => ref.backendNodeId === backendNodeId && ref.frame === frame);
+  }
+
+  /** False if the page moved the focus within `pause`. */
+  async #focusField({ backendNodeId, frame, objectId }: FieldAt, date: boolean, pause: number): Promise<boolean> {
+    this.#refuseWhileAsking();
+    if (date) await this.#callIn(frame, objectId, "function () { this.focus(); }"); // Its parts take the focus, not the input.
+    else await this.#sendIn(frame, "DOM.focus", { backendNodeId });
+    await sleep(pause);
+    // Checked before selecting too: in Chromium select() takes the focus back, which would hide that the page moved it.
+    if (!(await this.#hasFocus({ backendNodeId, frame, objectId }))) return false;
+    if (!date) await this.#callIn(frame, objectId, SELECT_CONTENTS).catch(unlessStopped(undefined));
+    return this.#hasFocus({ backendNodeId, frame, objectId });
+  }
+
+  /**
+   * Throws if the user took control. #frames holds only the iframes with a session of their own; for the others,
+   * Chromium clears the focus of the old document when another one takes it.
+   */
+  async #hasFocus({ frame, objectId }: FieldAt): Promise<boolean> {
+    const [owner, active] = await Promise.all([this.#control.owner(), this.#callIn(frame, objectId, IS_ACTIVE).catch(unlessStopped(false))]);
+    if (owner === "user") throw new Error(USER_IN_CONTROL);
+    if (!active) return false;
+    for (let at = frame; at; at = this.#frames.get(at)?.parent) {
+      const { parent, owner } = this.#frames.get(at) ?? {};
+      if (owner === undefined || !(await this.#isActiveElement(owner, parent).catch(unlessStopped(false)))) return false;
+    }
+    return true;
+  }
+
   /** Runs `functionDeclaration` with the element as `this` and returns its value. */
   async #callOn(backendNodeId: number, frame: string | undefined, functionDeclaration: string): Promise<unknown> {
     const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId });
+    return this.#callIn(frame, object.objectId, functionDeclaration);
+  }
+
+  async #callIn<T = unknown>(frame: string | undefined, objectId: string, functionDeclaration: string, ...args: unknown[]): Promise<T> {
     const { result, exceptionDetails } = await this.#sendIn(frame, "Runtime.callFunctionOn", {
-      objectId: object.objectId,
+      objectId,
       functionDeclaration,
+      arguments: args.map((value) => ({ value })),
       returnByValue: true,
     });
     if (exceptionDetails) throw new Error(`could not check the element: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
@@ -1499,10 +1694,8 @@ export class Page {
 
   async #isActiveElement(backendNodeId: number, frame?: string): Promise<boolean> {
     const place = await this.#placeOf(backendNodeId, frame);
-    if (!place) return false;
-    const functionDeclaration = "function () { return this.getRootNode().activeElement === this; }";
-    const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId: place.objectId, functionDeclaration, returnByValue: true });
-    return result.value === true;
+    if (!place) throw new Error('an iframe on the page changed; run "open-eyes snapshot" again');
+    return this.#callIn<boolean>(frame, place.objectId, IS_ACTIVE);
   }
 
   /** Waits for the user to allow a risky action on screen; throws if they deny it. True: check the target again before acting. */
@@ -1652,15 +1845,19 @@ export class Page {
       return [path, ...(tree.childFrames ?? []).flatMap((child) => paths(child, path))];
     };
     const { frameTree } = await this.#sendIn<{ frameTree: Tree }>(frame, "Page.getFrameTree");
+    const resolveIn = async (frameId: string, worldName: string): Promise<string | undefined> => {
+      const { executionContextId } = await this.#sendIn(frame, "Page.createIsolatedWorld", { frameId, worldName });
+      const { object } = await this.#sendIn<{ object: { objectId: string } }>(frame, "DOM.resolveNode", { backendNodeId, executionContextId });
+      const own = await this.#callIn(frame, object.objectId, "function () { return (this.ownerDocument ?? this) === document; }");
+      return own === true ? object.objectId : undefined;
+    };
+    // Chromium resolves a node in any frame of the session, and the first one gives it its prototypes for good
+    // in every world of that name: instanceof then fails in its own frame. So its frame is found in a world apart.
     for (const path of paths(frameTree)) {
-      const objectId = await this.#sendIn(frame, "Page.createIsolatedWorld", { frameId: path.at(-1)!.id, worldName: OVERLAY_WORLD })
-        .then(({ executionContextId }) => this.#sendIn(frame, "DOM.resolveNode", { backendNodeId, executionContextId }))
-        .then(({ object }) => object.objectId as string, unlessRefused(undefined)); // That frame is gone.
-      if (!objectId) continue;
-      // Chromium resolves a node in the world of any frame of the session, not only its own.
-      const functionDeclaration = "function () { return (this.ownerDocument ?? this) === document; }";
-      const { result } = await this.#sendIn(frame, "Runtime.callFunctionOn", { objectId, functionDeclaration, returnByValue: true });
-      if (result.value === true) return { objectId, path };
+      const { id } = path.at(-1)!;
+      if (!(await resolveIn(id, FINDER_WORLD).catch(unlessStopped(undefined)))) continue;
+      const objectId = await resolveIn(id, OVERLAY_WORLD).catch(unlessStopped(undefined));
+      return objectId ? { objectId, path } : undefined;
     }
     return undefined;
   }
