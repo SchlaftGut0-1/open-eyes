@@ -13,6 +13,16 @@ All notable changes to open-eyes are documented here. The format follows
   hours by default. Only you can run it, in a terminal. Uploads, other origins, and forms and
   links that go to another origin still ask. `policy untrust` ends it, and the banner and
   `open-eyes log` show it (#287).
+- `fill` takes date, time, month and week fields, such as `fill @3 "08:30"` (#313).
+
+### Fixed
+
+- `fill` reads the field back. It fails when the field did not take the text, instead of saying
+  "filled"; it says what the field shows when the page formats or cuts the text; and it no longer
+  types into another field when the page moves the focus (#313).
+- A password that the user denies is no longer kept in a recorded trace, and `fill` does not report
+  what the page changed after a password, as it may show it (#313).
+- `press` no longer sends the key code of Delete for "." or of Page Up for "!".
 
 ## [0.10.0] - 2026-12-23
 
