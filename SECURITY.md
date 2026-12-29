@@ -40,6 +40,12 @@ signatures.
   or answer it. A popup window can still sit on top of it, as on any window: read the whole question.
   The title of that dialog and the way it looks are the browser's, and a page can open a
   dialog that says the same; answering that one allows nothing.
+- `open-eyes policy trust` turns the questions off for one development origin until it expires.
+  The address is all that is checked: on a local network another machine can answer at a private
+  address or a `.test` name, and on this computer another program can take the port. Where a form
+  or link goes is read before the action; a redirect by the trusted server, or a request its
+  scripts send, is not checked. A risky dialog of the page is accepted by trust only when it opens
+  while an action of the agent runs; one that you open during that time counts as the agent's.
 - `open-eyes eval` runs JavaScript the agent wrote, which can press buttons on the page. It
   asks for approval only with `open-eyes policy confirm always`.
 - open-eyes connects to the browser's remote debugging port on `127.0.0.1`. Anything

@@ -1,4 +1,6 @@
 
+import type { Trust } from "./policy.ts";
+
 export type OverlayAction = { label: string; x?: number; y?: number };
 
 /** Who drives the agent window. null: unknown, e.g. a navigation wiped the page state. */
@@ -32,7 +34,7 @@ export const OVERLAY_STATE = 'window[Symbol.for("open-eyes")]';
 // navigation starts a new world, so "the user is in control" is also kept in sessionStorage
 // and in open-eyes' own state (`remembered`): either one keeps the user in control, so a page
 // clearing sessionStorage cannot hand control back to the agent.
-const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
+const OVERLAY = String.raw`(cmd, remembered, space, buttons, trust) => {
   const ID = "__open_eyes__";
   const AGENT = "#7c5cff";
   const USER = "#16a34a";
@@ -50,6 +52,9 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     usage: null,
   });
   if (!buttons && remembered) state.owner = remembered;
+  state.trustedUntil = Date.parse(trust.find(({ origin }) => origin === self.origin)?.until);
+  clearTimeout(state.trustTimer);
+  if (state.trustedUntil) state.trustTimer = setTimeout(render, Math.min(state.trustedUntil - Date.now(), 2 ** 31 - 1));
   const setOwner = (owner, message) => {
     state.owner = owner;
     state.message = message ?? null;
@@ -173,7 +178,7 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
     banner.style.background = user ? USER : AGENT;
     banner.textContent = user
       ? "\u{1F464} You are in control · the agent is paused"
-      : "\u{1F441} open-eyes · " + (space === "default" ? "" : space + " · ") + state.label;
+      : "\u{1F441} open-eyes · " + (Date.now() < state.trustedUntil ? "trusted page · " : "") + (space === "default" ? "" : space + " · ") + state.label;
     get("take").style.display = user || !buttons ? "none" : "";
     get("panel").style.display = user && buttons ? "" : "none";
     get("usage").style.display = state.usage && !user ? "" : "none";
@@ -221,8 +226,8 @@ const OVERLAY = String.raw`(cmd, remembered, space, buttons) => {
  * `remembered`: who open-eyes last saw in control, used when a navigation reset the page.
  * `space`: shown on the banner unless it is the default one.
  */
-export function overlayExpression(cmd: OverlayCommand, remembered?: Owner, space = "default", buttons = true): string {
-  return `(${OVERLAY})(${JSON.stringify(cmd)}, ${JSON.stringify(remembered ?? null)}, ${JSON.stringify(space)}, ${buttons})`;
+export function overlayExpression(cmd: OverlayCommand, remembered?: Owner, space = "default", buttons = true, trust: Trust[] = []): string {
+  return `(${OVERLAY})(${JSON.stringify(cmd)}, ${JSON.stringify(remembered ?? null)}, ${JSON.stringify(space)}, ${buttons}, ${JSON.stringify(trust)})`;
 }
 
 /** Reads the owner without drawing anything. The page can write sessionStorage, so it never says "agent" from there. */

@@ -59,6 +59,7 @@ the result.
   user's OK in a dialog over the tab. After "the user denied", don't retry; ask what to do.
 - "a question is waiting for the user": another command asked first, and nothing works on the page
   until the user answers; `open-eyes dialog` cannot. Ask the user to answer it, then snapshot and do only what is left: running a whole script again repeats what it already did.
-- Never run `open-eyes policy ...` unless the user asks.
+- Never run `open-eyes policy ...` unless the user asks. That includes `policy trust`, which stops
+  the questions on the user's app in development: they run it themselves, in a terminal.
 - Stay in your window, ask before anything irreversible, `open-eyes close` when done.
   If the user gives you a space (`--space <name>` or `OPEN_EYES_SPACE`), add it to every command.
