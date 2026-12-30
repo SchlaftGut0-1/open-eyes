@@ -80,6 +80,8 @@ async function humanAt(): Promise<{
   overlay: (expression: string) => Promise<any>;
   click: (part: string) => Promise<void>;
   question: () => Promise<string>;
+  /** When the open question's dialog appeared. */
+  questionAt: () => Promise<number>;
   answer: (accept: boolean) => Promise<unknown>;
   dialogs: () => number;
   navigate: (url: string) => Promise<void>;
@@ -113,6 +115,7 @@ async function humanAt(): Promise<{
     evaluate,
     overlay,
     question: async () => (await opened()).message,
+    questionAt: async () => (await opened()).at,
     answer,
     dialogs: () => dialogs,
     async click(name) {
@@ -709,15 +712,15 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
       await withHuman(async (human) => {
         for (const choice of ["allow", "deny"]) {
           let opened = 0;
-          const run = (args: string[], extra: Record<string, string> = {}) =>
+          const run = (args: string[], extra: Record<string, string> = {}, started = Date.now()) =>
             execFileAsync(process.execPath, [CLI, ...args], { env: { ...env, ...extra }, timeout: 15_000 }).then(
-              ({ stdout }) => ({ args, ok: true, out: stdout, at: Date.now() }),
-              (error: { stdout: string; stderr: string }) => ({ args, ok: false, out: error.stdout + error.stderr || "killed after 15 seconds", at: Date.now() }),
+              ({ stdout }) => ({ args, ok: true, out: stdout, started, at: Date.now() }),
+              (error: { stdout: string; stderr: string }) => ({ args, ok: false, out: error.stdout + error.stderr || "killed after 15 seconds", started, at: Date.now() }),
             );
-          // Back to back, so that one is under way when the question opens.
+          // A command started before the question may have read the page already and succeed after it.
           const repeat = async (...args: string[]) => {
             let result = await run(args);
-            while (result.ok && !(opened && result.at > opened)) result = await run(args);
+            while (result.ok && !(opened && result.started > opened)) result = await run(args);
             return result;
           };
           await cli("open", fixture("form.html"));
@@ -735,15 +738,16 @@ describe("open-eyes against a real browser", { skip: findBrowser() || process.en
             repeat("screenshot", join(root, "during.png")),
           ];
           const asking = agentTries("click", send);
-          await human.question();
-          opened = Date.now();
-          for (const { args, ok, out, at } of await Promise.all(running)) {
+          opened = await human.questionAt();
+          const ended = await Promise.all(running);
+          // Answer before checking, so that a failure here does not leave the question open for later tests.
+          held.end();
+          await human.click(choice);
+          for (const { args, ok, out, at } of ended) {
             assert.ok(!ok, `${args.join(" ")} was not refused: ${out}`);
             assert.match(out, /^error: a question is waiting for the user/, args.join(" ")); // Nothing printed before it, such as "scrolled".
             assert.ok(at - opened < 2500, `${args.join(" ")} took ${at - opened} ms to end`);
           }
-          held.end();
-          await human.click(choice);
           assert.match(await asking, choice === "allow" ? /^ran: clicked button "Send"/ : /the user denied: click button "Send"/);
           assert.match(await cli("snapshot"), /button Send/);
           assert.equal(human.dialogs(), choice === "allow" ? 1 : 2);
